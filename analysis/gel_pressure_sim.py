@@ -2,15 +2,22 @@
 """First-order trans-gel pressure model for the two-channel U-bend bioreactor.
 
 Perfusate runs down one leg, U-turns, and back up the other. Hagen-Poiseuille
-gives a pressure that falls linearly along the path, so the pressure DIFFERENCE
+gives a pressure that falls linearly along each leg, so the pressure DIFFERENCE
 between the two legs — the trans-gel ΔP across the organoid row — is maximal at
-the port/inlet end and zero at the U-bend. The gel pressure field solves 2D Darcy
+the port end and zero at the U-bend. The gel pressure field solves 2D Darcy
 (Laplace) with the channels as Dirichlet boundaries. 5% GelMA (E≈3 kPa) converts
 ΔP into strain, the bridge to the imaged displacement.
 
+Mechanism note: the trans-gel ΔP is set by the resistance of the GEL CHANNELS
+(the legs) carrying a pump-fixed flow Q — NOT by the inlet barb. The pump is a
+flow source, so the inlet constriction only raises the pump-side pressure; the
+between-leg difference comes from the distributed leg resistance (∝ 1/d_channel^4).
+In this device the gel-channel bore equals the inlet-barb bore (~1.5 mm), so d is
+numerically the barb value, but it is the channel, not the barb, that drives ΔP.
+
 Key facts (device STL + pump):
   * chamber ≈ 37 mm wide × 30 mm long; channels ≈ 20 mm apart; U-bend at far end.
-  * only constriction is the inlet barb; ΔP ∝ 1/d^4 so that bore dominates.
+  * gel-channel bore ≈ inlet-barb bore ~1.5 mm; ΔP ∝ 1/d_channel^4.
   * 3-roller peristaltic: pulse rate = 3 × rpm = f0 (~108 bpm ⇒ ~36 rpm).
 
 First-order (Poiseuille + steady Darcy), not CFD/FEM. `strain` inverts a measured
