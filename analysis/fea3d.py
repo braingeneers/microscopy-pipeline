@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """3D trans-gel field FEA for the two-channel U-bend bioreactor.
 
-Solves the pressure field in the chamber VOLUME (3D Laplace/Darcy) with the
-1.8 mm gel lumens and 2.4 mm U-bend as 3D tubes carrying sensor-anchored
-boundary pressures (arterial 9.26 -> U-bend 1.90 -> venous 1.33 mmHg p2p).
-Gravity is along z (the ~20 mm depth); geometry is measured from the STL.
+Solves the pressure field in the chamber VOLUME (3D Laplace/Darcy). Flow path:
+2.4 mm round lumens in the STL plastic (ports -> connector -> gel edge, and the
+U-bend), then 1.8 mm cylindrical lumens MOLDED THROUGH THE GELMA (cast around
+removable 1.8 mm rods, UV-cured, rods pulled -- these are NOT in the STL) within
+the gel section. GelMA fills ~70% of the chamber depth (gravity along z). Lumens
+carry sensor-anchored boundary pressures (arterial 9.26 -> U-bend 1.90 -> venous
+1.33 mmHg p2p). Geometry measured from the STL.
 
 Outputs (FIG_OUT dir): isosurfaces, z-collapsed top-view fields (pressure /
 velocity / Reynolds -- the field is nearly uniform in depth, so a top view is
@@ -24,18 +27,25 @@ import imageio_ffmpeg
 
 S = os.environ.get("FIG_OUT", "fig_out"); os.makedirs(S, exist_ok=True)
 TAP_IN, TAP_MID, TAP_OUT = 9.26, 1.90, 1.33
-AX, VX, RL, RUB = -4.4, 3.5, 0.9, 1.2          # measured channel x; 1.8mm lumen, 2.4mm U-bend
+AX, VX = -4.4, 3.5                               # measured channel x (backdrop frame)
+RGEL, RCON = 0.9, 1.2                            # 1.8mm MOLDED gel lumen; 2.4mm STL connector/U-bend
 ytop, ybot = 32.0, -33.0; UXC = (AX+VX)/2; URAD = (VX-AX)/2
-Q, D, PEAK = 0.06e-6, 1.8e-3, 5.0
-vmean = Q/(np.pi*D**2/4)*100.0; Re_lum = 1000*(vmean*PEAK/100)*D/1e-3
+YGLO, YGHI = -15.7, 10.4                         # gel-section (chamber) y-range
+ZBOT, ZTOP, FILL = -8.0, 8.0, 0.70              # chamber depth; GelMA fills 70% from the bottom
+ZFILL = ZBOT + FILL*(ZTOP-ZBOT)
+Q, PEAK = 0.06e-6, 5.0
+vmean = lambda d: Q/(np.pi*d**2/4)*100.0        # cm/s for bore d (m)
+Re = lambda d: 1000*(vmean(d)*PEAK/100)*d/1e-3
 
 nx, ny, nz = 58, 116, 40
 x = np.linspace(-20, 20, nx); y = np.linspace(-36, 36, ny); z = np.linspace(-9, 9, nz)
 X, Y, Z = np.meshgrid(x, y, z, indexing="ij")
-cham = ((X/18.5)**2 + ((Y+2.6)/15.0)**2 < 1.0) & (np.abs(Z) < 8.0)
-lumA = (np.hypot(X-AX, Z) < RL) & (Y > ybot) & (Y < ytop)
-lumV = (np.hypot(X-VX, Z) < RL) & (Y > ybot) & (Y < ytop)
-ub = (np.hypot(np.hypot(X-UXC, Y-ytop)-URAD, Z) < RUB) & (Y >= ytop)
+ingel = (Y > YGLO) & (Y < YGHI)                 # gel section vs connector along the path
+Rvar = np.where(ingel, RGEL, RCON)              # 1.8mm molded in gel, 2.4mm in the plastic connector
+cham = ((X/18.5)**2 + ((Y+2.6)/15.0)**2 < 1.0) & (Z > ZBOT) & (Z < ZFILL)   # GelMA slab, 70% depth
+lumA = (np.hypot(X-AX, Z) < Rvar) & (Y > ybot) & (Y < ytop)
+lumV = (np.hypot(X-VX, Z) < Rvar) & (Y > ybot) & (Y < ytop)
+ub = (np.hypot(np.hypot(X-UXC, Y-ytop)-URAD, Z) < RCON) & (Y >= ytop)
 lum = lumA | lumV | ub; gel = cham & ~lum
 Part = np.interp(Y, [ybot, ytop], [TAP_IN, TAP_MID]); Pven = np.interp(Y, [ybot, ytop], [TAP_OUT, TAP_MID])
 
@@ -63,15 +73,18 @@ P, info = spla.cg(A.tocsr(), b, rtol=1e-6, maxiter=3000); print("cg", info)
 Pf = np.full((nx, ny, nz), np.nan)
 for n, (i, j, k) in enumerate(zip(*I)): Pf[i, j, k] = P[n]
 
-# velocity (3D Poiseuille in lumens; gel ~0) and Reynolds
+# velocity (3D Poiseuille with LOCAL bore; gel ~0) and Reynolds
+d_loc = 2*Rvar*1e-3                                           # local bore diameter (m)
+vmean_loc = Q/(np.pi*(d_loc/2)**2)*100.0                      # cm/s (1.8mm gel -> fast, 2.4mm conn -> slow)
 rA = np.hypot(X-AX, Z); rV = np.hypot(X-VX, Z)
 Vf = np.zeros((nx, ny, nz))
-Vf[lumA] = (2*vmean*PEAK*np.clip(1-(rA/RL)**2, 0, None))[lumA]
-Vf[lumV] = (2*vmean*PEAK*np.clip(1-(rV/RL)**2, 0, None))[lumV]
-Vf[ub] = vmean*PEAK*(D/2.4e-3*1e3/1000*1000)**0  # placeholder set below
-Vf[ub] = vmean*PEAK*(1.8/2.4)**2
+Vf[lumA] = (2*vmean_loc*PEAK*np.clip(1-(rA/Rvar)**2, 0, None))[lumA]
+Vf[lumV] = (2*vmean_loc*PEAK*np.clip(1-(rV/Rvar)**2, 0, None))[lumV]
+Vf[ub] = vmean(2.4e-3)*PEAK
+Re_loc = 1000*(vmean_loc*PEAK/100)*d_loc/1e-3
 Ref = np.zeros((nx, ny, nz))
-Ref[lumA | lumV] = Re_lum; Ref[ub] = Re_lum*(1.8/2.4)        # Re ~ 1/D at fixed Q
+Ref[lumA | lumV] = Re_loc[lumA | lumV]; Ref[ub] = Re(2.4e-3)
+Re_lum = Re(1.8e-3); vdisp = 2*vmean(1.8e-3)*PEAK            # display maxima (fast gel lumen)
 
 # fill pressure through lumens + nearest-extrapolate for isosurfaces
 Pfull = Pf.copy(); Pfull[lumA] = Part[lumA]; Pfull[lumV] = Pven[lumV]; Pfull[ub] = TAP_MID
@@ -110,7 +123,7 @@ for n,(el,az) in enumerate([(24,-58),(16,34),(6,-92)]):
     ax = fig.add_subplot(1,3,n+1,projection="3d"); draw_iso(ax); ax.view_init(elev=el,azim=az)
     ax.set_title("iso ΔP = 3 / 5 / 7 mmHg  (elev %d azim %d)"%(el,az),fontsize=9)
 sm=cm.ScalarMappable(cmap=cmap,norm=norm); fig.colorbar(sm,ax=fig.axes,fraction=0.015,pad=0.02,label="trans-gel ΔP (mmHg)")
-fig.suptitle("3D trans-gel pressure FEA — isosurfaces (chamber volume, 1.8mm lumens + 2.4mm U-bend)",y=1.0,fontsize=11)
+fig.suptitle("3D trans-gel pressure FEA — isosurfaces (GelMA slab 70% depth; 1.8mm molded gel lumens + 2.4mm plastic connectors)",y=1.0,fontsize=10.5)
 fig.savefig(f"{S}/fea3d_iso.png",dpi=140,bbox_inches="tight"); print("wrote fea3d_iso.png")
 
 # ---- top-view fields (z-mid; field ~uniform in depth) ----
@@ -124,9 +137,9 @@ def topfield(F, cmap_, label, title, vmin, vmax, ax):
     plt.colorbar(im,ax=ax,fraction=0.046,pad=0.02,label=label)
 fig,ax=plt.subplots(1,3,figsize=(14,6.6))
 topfield(Pf, "RdBu_r","ΔP (mmHg)","a  Pressure (top view)",1.33,9.26,ax[0])
-topfield(Vf, "turbo","velocity (cm/s)","b  Velocity — peak systole (gel~0)",0,2*vmean*PEAK,ax[1])
+topfield(Vf, "turbo","velocity (cm/s)","b  Velocity — peak systole (gel~0)",0,vdisp,ax[1])
 topfield(Ref,"inferno","Reynolds","c  Reynolds — peak systole",0,Re_lum*1.05,ax[2])
-fig.suptitle("3D FEA, top view (looking down gravity/depth) — field is ~uniform through depth. 1.8mm lumen (fast) vs 2.4mm U-bend (slower)",y=0.98,fontsize=10)
+fig.suptitle("3D FEA, top view (down gravity/depth) — 1.8mm MOLDED gel lumens (fast, Re~212) vs 2.4mm plastic connectors (slower); GelMA fills 70% of depth",y=0.98,fontsize=9.5)
 fig.tight_layout(); fig.savefig(f"{S}/fea3d_top.png",dpi=145,bbox_inches="tight"); print("wrote fea3d_top.png")
 
 # ---- oblique colored volume (no slices): alpha voxel cloud ----
