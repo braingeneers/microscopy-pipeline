@@ -23,7 +23,8 @@ doi 10.1016/j.biomaterials.2010.03.064; Vigata et al. 2020 Polymers 12:501, doi
 10.3390/polym12020501; Yue et al. 2015 Biomaterials 73:254, doi
 10.1016/j.biomaterials.2015.08.045) -- the compliance that actually sets the pulse.
 
-NOTE: inlet (arterial) side is assumed = right; mirror AX/VX to flip. Gradient SHAPE for the
+NOTE: arterial (inlet) side = the SMALLER-bore port (measured ~2 mm left vs ~3.5 mm right
+STL barb), so artery is on the LEFT here. Gradient SHAPE for the
 organoid-level trans-gel dP is better taken from imaging (gel_pressure_sim.compartments);
 this figure is the absolute lumen field.
 
@@ -47,7 +48,7 @@ def solve(out, peak=True, fill_frac=0.72):
     Nx, Ny = 221, 341
     x = np.linspace(-20, 20, Nx); y = np.linspace(0, 68, Ny); dx = x[1]-x[0]
     X, Y = np.meshgrid(x, y)
-    AX, VX, RL = 5.0, -5.0, D_LUMEN*1e3/2       # lumen centres, radius mm
+    AX, VX, RL = -5.0, 5.0, D_LUMEN*1e3/2       # artery LEFT (smaller-bore inlet), vein RIGHT
     ytop, ybot = 60.0, 5.0
     chA = (np.abs(X-AX) < RL) & (Y > ybot) & (Y < ytop)
     chV = (np.abs(X-VX) < RL) & (Y > ybot) & (Y < ytop)
@@ -100,8 +101,8 @@ def solve(out, peak=True, fill_frac=0.72):
         ax.contour(X, Y, cham.astype(float), [0.5], colors="k", linewidths=1.0)
         ax.imshow(np.where(media, 1.0, np.nan), extent=ext, origin="lower", cmap=cm.Greys, vmin=0, vmax=3, alpha=0.35)
         ax.axhline(yfill, color="0.3", lw=0.8, ls=":")
-        ax.text(AX, 1.5, "Artery?\n(inlet, assumed)", color="w", ha="center", va="bottom", fontsize=6.8, fontweight="bold")
-        ax.text(VX, 1.5, "Vein?\n(outlet, assumed)", color="w", ha="center", va="bottom", fontsize=6.8, fontweight="bold")
+        ax.text(AX, 1.5, "Artery\n(inlet, small bore)", color="w", ha="center", va="bottom", fontsize=6.8, fontweight="bold")
+        ax.text(VX, 1.5, "Vein\n(outlet, large bore)", color="w", ha="center", va="bottom", fontsize=6.8, fontweight="bold")
         ax.text(0, ytop+5, "U-bend", ha="center", fontsize=8)
         for ox, oy in orgs: ax.plot(ox, oy, "o", mfc="none", mec="k", ms=8, mew=1.2)
         ax.set_xticks([]); ax.set_yticks([]); ax.set_xlim(-20, 20); ax.set_ylim(0, 68); ax.set_aspect("equal")
@@ -118,7 +119,7 @@ def solve(out, peak=True, fill_frac=0.72):
     dec(ax[2]); plt.colorbar(im2, ax=ax[2], fraction=0.046, pad=0.02, label="Reynolds")
     ax[2].set_title("c  Reynolds — %s ~%.0f" % (tag, Re_d), fontsize=10)
     fig.suptitle("Reduced-order FEM field (%s) — 1.8 mm lumens through 5%% GelMA, gel partial-fill, U-bend up\n"
-                 "Laplace/Darcy, sensor-anchored lumen BCs; trans-gel ΔP largest at inlet, ~0 at U-bend; inlet side assumed" % tag,
+                 "Laplace/Darcy, sensor-anchored lumen BCs; trans-gel ΔP largest at inlet, ~0 at U-bend; arterial = smaller-bore port (left)" % tag,
                  y=1.0, fontsize=10)
     fig.tight_layout(); fig.savefig(f"{out}/fem_field.png", dpi=150, bbox_inches="tight")
     print("wrote %s/fem_field.png (%s): lumen v=%.1f cm/s Re=%.0f, gel cells=%d, fill=%.0f%%"
