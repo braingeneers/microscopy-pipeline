@@ -23,7 +23,29 @@ Key facts (device STL + pump):
 First-order (Poiseuille + steady Darcy), not CFD/FEM. `strain` inverts a measured
 trans-gel displacement+span into ΔP and an implied constriction bore.
 
+SENSOR-ANCHORED UPDATE (3 in-line pressure taps + leakage check):
+  Three pressure taps measured the real pulse (peak-to-peak): arterial/port 9.26 mmHg,
+  near the U-bend 1.90, venous/port 1.33; trans-gel ΔP at the port = 1.22 mmHg mean,
+  8.87 mmHg p2p. Two things the first-order model above gets wrong and this update fixes:
+   (1) MAGNITUDE: open-channel Poiseuille at the 1.8 mm lumen is ~10x low; the effective
+       hydraulic bore from the measured mean gradient is ~0.93 mm (gel Darcy + inlet barb
+       + fittings). The DC gradient is anchored to 1.22 mmHg.
+   (2) MECHANISM of the front-loaded, strongly-damped PULSE (93% of the amplitude drop is
+       in the arterial leg): it is NOT resistive leakage through the GelMA. Bulk Darcy
+       through-flow into 5% GelMA (k~5e-16 m^2) is ~1e-4 of the main flow -- negligible.
+       The pulse amplitude bleeds into the COMPLIANCE of the soft gel + tubing (a
+       Windkessel): the gel stores the pulse elastically (and that elastic deformation is
+       exactly the imaged displacement). So the DC profile is linear (Poiseuille) while the
+       AC/pulse profile front-loads along the arterial leg. Drive is the 3-roller pulse at
+       ~1.68 Hz (3 x 0.56 Hz rotor), NOT 0.56 Hz.
+  `compartments` draws the sensor-anchored per-well arterial/venous/ΔP waveforms (the
+  corrected analog of a lumen-only CFD's compartment figure); intra-leg values are a BAND
+  because 3 collinear taps underdetermine the curvature. `calibrate` converts the imaged
+  per-organoid displacement to absolute mmHg using the measured port ΔP as the anchor.
+
     python analysis/gel_pressure_sim.py figures --out sim
+    python analysis/gel_pressure_sim.py compartments --out sim
+    python analysis/gel_pressure_sim.py calibrate --amps 0.259,0.383,0.116,0.063
     python analysis/gel_pressure_sim.py strain --disp-um 80 --span-mm 5.8 --E 3000
 """
 from __future__ import annotations
@@ -34,6 +56,12 @@ MU = 1.0e-3          # perfusate viscosity [Pa·s]
 L_PATH = 2*30e-3     # down+up leg length [m]
 CHAN_SEP = 20e-3     # channel separation [m]
 W_CH, H_CH = 37e-3, 30e-3   # chamber size [m]
+
+# --- measured in-line pressure taps (pulse peak-to-peak, mmHg) + derived ---
+MMHG = 133.322
+TAP_IN, TAP_MID, TAP_OUT = 9.26, 1.90, 1.33   # arterial/port, near U-bend, venous/port
+GRAD_MEAN_MMHG, GRAD_P2P_MMHG = 1.22, 8.87    # trans-gel ΔP at the port end
+F0_PULSE = 1.68                               # 3-roller pulse freq [Hz] (3 x 0.56 rotor)
 
 def loop_drop(d, Q):
     """Full port-to-port pressure drop = trans-gel ΔP at the port end [Pa]."""
@@ -166,6 +194,75 @@ def strain(disp_um, span_mm, E, Q_mean=3.0/60/1e6):
     print(f"  -> strain {eps*100:.2f}%   -> ΔP {dP:.1f} Pa (E={E:.0f} Pa)   -> implied constriction bore {d*1e3:.2f} mm")
     return dict(strain=eps, dP_Pa=dP, bore_mm=d*1e3)
 
+def compartments(out, wells=(0.15, 0.38, 0.62, 0.85)):
+    """Sensor-anchored per-well compartment waveforms (corrected analog of a lumen-only
+    CFD's compartment figure). AC pulse front-loads along the arterial leg via gel+tubing
+    compliance; intra-leg values are a band (3 collinear taps underdetermine curvature)."""
+    import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+    os.makedirs(out, exist_ok=True)
+    s = np.linspace(0, 1, 100)
+    exp_d = lambda a0, a1: a0*np.exp(-np.log(a0/a1)*s)
+    pow_d = lambda a0, a1, p: a0 + (a1-a0)*s**p
+    art_mid = exp_d(TAP_IN, TAP_MID)
+    art_lo = np.minimum.reduce([exp_d(TAP_IN,TAP_MID), pow_d(TAP_IN,TAP_MID,0.6), pow_d(TAP_IN,TAP_MID,1.0)])
+    art_hi = np.maximum.reduce([exp_d(TAP_IN,TAP_MID), pow_d(TAP_IN,TAP_MID,1.6), pow_d(TAP_IN,TAP_MID,1.0)])
+    ven_mid = TAP_MID + (TAP_OUT-TAP_MID)*s
+    ven_lo, ven_hi = ven_mid*0.92, ven_mid*1.08
+    ws = np.array(wells); WN = ["Well 1","Well 2","Well 3","Well 4"]; WC = ["#d1242f","#e8590c","#1f6feb","#2da44e"]
+    at = lambda e: np.interp(ws, s, e)
+    aw, awl, awh = at(art_mid), at(art_lo), at(art_hi)
+    vw, vwl, vwh = at(ven_mid), at(ven_lo), at(ven_hi)
+    art_mean_w = GRAD_MEAN_MMHG*(1-ws)
+    ph = np.linspace(0, 1, 240, endpoint=False); t = ph/F0_PULSE
+    pulse = np.exp(-((ph-0.30)/0.12)**2) - 0.25*np.exp(-((ph-0.55)/0.18)**2)
+    pulse = pulse - pulse.mean(); pulse = pulse/(pulse.max()-pulse.min())
+    W = lambda amp, mean=0.0: mean + amp*pulse
+    fig = plt.figure(figsize=(13.5, 9.2)); gs = GridSpec(2, 2, figure=fig, hspace=0.34, wspace=0.26)
+    axa = fig.add_subplot(gs[0,0]); axa.plot(t, W(TAP_IN), "k", lw=2.4, label="Artery (input tap)")
+    for j in range(4):
+        axa.plot(t, W(aw[j]), color=WC[j], lw=1.8, label=WN[j]); axa.fill_between(t, W(awl[j]), W(awh[j]), color=WC[j], alpha=0.15)
+    axa.set_title("a  Arterial-side compartment waveforms", loc="left", fontsize=10)
+    axa.set_xlabel("time (s)"); axa.set_ylabel("pulse pressure (mmHg)"); axa.legend(fontsize=7, ncol=2); axa.grid(alpha=0.2)
+    axb = fig.add_subplot(gs[0,1]); axb.plot(t, W(TAP_OUT), "k", lw=2.4, label="Vein (output tap)")
+    for j in range(4):
+        axb.plot(t, W(vw[j]), color=WC[j], lw=1.8, label=WN[j]); axb.fill_between(t, W(vwl[j]), W(vwh[j]), color=WC[j], alpha=0.15)
+    axb.set_title("b  Venous-side compartment waveforms", loc="left", fontsize=10)
+    axb.set_xlabel("time (s)"); axb.set_ylabel("pulse pressure (mmHg)"); axb.legend(fontsize=7, ncol=2); axb.grid(alpha=0.2); axb.set_ylim(axa.get_ylim())
+    axc = fig.add_subplot(gs[1,0]); axc.plot(t, W(GRAD_P2P_MMHG, GRAD_MEAN_MMHG), "k--", lw=2.4, label="Imposed (port) ΔP")
+    for j in range(4):
+        axc.plot(t, W(aw[j]-vw[j], art_mean_w[j]), color=WC[j], lw=1.9, label=WN[j])
+        axc.fill_between(t, W(awl[j]-vwh[j], art_mean_w[j]), W(awh[j]-vwl[j], art_mean_w[j]), color=WC[j], alpha=0.15)
+    axc.axhline(0, color="0.6", lw=0.6); axc.set_title("c  Compartment-wise trans-gel ΔP (sensor-anchored)", loc="left", fontsize=10)
+    axc.set_xlabel("time (s)"); axc.set_ylabel("ΔP (mmHg)"); axc.legend(fontsize=7, ncol=2); axc.grid(alpha=0.2)
+    axd = fig.add_subplot(gs[1,1]); xw = np.arange(4)
+    axd.bar(xw-0.18, aw, width=0.34, color=WC, alpha=0.85, label="arterial pulse (p2p)")
+    axd.bar(xw+0.18, vw, width=0.34, color="#8aa0b5", alpha=0.9, label="venous pulse (p2p)")
+    for j in range(4):
+        axd.errorbar(xw[j]-0.18, aw[j], yerr=[[aw[j]-awl[j]],[awh[j]-aw[j]]], fmt="none", ecolor="k", capsize=3, lw=1)
+    axd.set_xticks(xw); axd.set_xticklabels(WN); axd.set_ylabel("pulse pressure p2p (mmHg)")
+    axd.set_title("d  Front-loaded fan-out across wells (near-port ≫ near-U-bend)", loc="left", fontsize=10)
+    axd.legend(fontsize=8); axd.grid(alpha=0.2, axis="y")
+    fig.suptitle("Trans-gel compartment pressures — sensor-anchored Windkessel model "
+                 "(compliance, not gel leakage; pulse %.2f Hz)" % F0_PULSE, y=0.99, fontsize=11)
+    fig.savefig(f"{out}/compartments.png", dpi=150, bbox_inches="tight")
+    print(f"wrote {out}/compartments.png")
+    print("per-well arterial pulse p2p (mmHg):", np.round(aw,2))
+    print("per-well compartment  ΔP  p2p (mmHg):", np.round(aw-vw,2))
+    print("fan-out Well1/Well4 = %.1fx (a lumen-only rigid-wall CFD gives ~1x, clustered)" % (aw[0]/aw[-1]))
+
+def calibrate(amps, anchor_p2p=GRAD_P2P_MMHG):
+    """B: convert imaged per-organoid displacement amplitudes (arbitrary units, near-port
+    organoid first) to absolute trans-gel ΔP in mmHg, using the measured port ΔP as the
+    anchor -- no reliance on the uncertain GelMA modulus."""
+    a = np.asarray(amps, float); scale = anchor_p2p/a.max()
+    mmhg = a*scale
+    print(f"anchor: imaged max amplitude = port ΔP = {anchor_p2p:.2f} mmHg p2p")
+    print("organoid :  imaged(arb)   ->   absolute ΔP")
+    for i,(ai,mi) in enumerate(zip(a,mmhg),1):
+        print(f"  o{i}: {ai:8.3f}  ->  {mi:6.2f} mmHg p2p  ({mi*MMHG:6.0f} Pa)")
+    return dict(scale=scale, mmHg=mmhg.tolist())
+
 def main(argv=None):
     ap=argparse.ArgumentParser(description="Trans-gel pressure simulation.")
     sub=ap.add_subparsers(dest="cmd", required=True)
@@ -175,9 +272,15 @@ def main(argv=None):
     s.add_argument("--span-mm",type=float,required=True); s.add_argument("--E",type=float,default=3e3)
     u=sub.add_parser("ubend"); u.add_argument("--out",default="sim")
     u.add_argument("--bore",type=float,default=1.8e-3); u.add_argument("--L-ub",type=float,default=5e-3)
+    cp=sub.add_parser("compartments"); cp.add_argument("--out",default="sim")
+    cal=sub.add_parser("calibrate"); cal.add_argument("--amps",required=True,
+        help="imaged per-organoid displacement amplitudes (arb), near-port first, comma-separated")
+    cal.add_argument("--anchor",type=float,default=GRAD_P2P_MMHG,help="port ΔP p2p in mmHg")
     a=ap.parse_args(argv)
     if a.cmd=="figures": figures(a.out,bore=a.bore,E=a.E)
     elif a.cmd=="ubend": ubend(a.out,bore=a.bore,L_ub=a.L_ub)
+    elif a.cmd=="compartments": compartments(a.out)
+    elif a.cmd=="calibrate": calibrate([float(x) for x in a.amps.split(",")], anchor_p2p=a.anchor)
     else: strain(a.disp_um,a.span_mm,a.E)
     return 0
 
