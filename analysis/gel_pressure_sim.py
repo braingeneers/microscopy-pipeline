@@ -38,10 +38,15 @@ SENSOR-ANCHORED UPDATE (3 in-line pressure taps + leakage check):
        exactly the imaged displacement). So the DC profile is linear (Poiseuille) while the
        AC/pulse profile front-loads along the arterial leg. Drive is the 3-roller pulse at
        ~1.68 Hz (3 x 0.56 Hz rotor), NOT 0.56 Hz.
-  `compartments` draws the sensor-anchored per-well arterial/venous/ΔP waveforms (the
-  corrected analog of a lumen-only CFD's compartment figure); intra-leg values are a BAND
-  because 3 collinear taps underdetermine the curvature. `calibrate` converts the imaged
-  per-organoid displacement to absolute mmHg using the measured port ΔP as the anchor.
+  GRADIENT SHAPE comes from IMAGING, not the sensors: the imaging measures trans-gel ΔP at
+  4 organoids x 3 reps (per-cycle averaged over hundreds of beats), so it is the gold
+  standard for the spatial profile. It shows the gradient is real but ~2x GENTLER than the
+  noisy 3-tap "93/7" and differently shaped (the peak is the 2nd organoid from the port, a
+  hump the 2 arterial taps cannot resolve); the U-bend organoid keeps ~24-40% of the port,
+  not ~7-14%. `compartments` draws the per-organoid trans-gel ΔP with the IMAGING shape and
+  the sensor port ΔP only as the absolute SCALE anchor (sensors demoted to one noisy
+  number). `calibrate` converts imaged per-organoid displacement to absolute mmHg via that
+  same anchor.
 
     python analysis/gel_pressure_sim.py figures --out sim
     python analysis/gel_pressure_sim.py compartments --out sim
@@ -60,8 +65,16 @@ W_CH, H_CH = 37e-3, 30e-3   # chamber size [m]
 # --- measured in-line pressure taps (pulse peak-to-peak, mmHg) + derived ---
 MMHG = 133.322
 TAP_IN, TAP_MID, TAP_OUT = 9.26, 1.90, 1.33   # arterial/port, near U-bend, venous/port
-GRAD_MEAN_MMHG, GRAD_P2P_MMHG = 1.22, 8.87    # trans-gel ΔP at the port end
+GRAD_MEAN_MMHG, GRAD_P2P_MMHG = 1.22, 8.87    # trans-gel ΔP at the port end (ABSOLUTE anchor)
 F0_PULSE = 1.68                               # 3-roller pulse freq [Hz] (3 x 0.56 rotor)
+
+# GRADIENT SHAPE comes from IMAGING (gold standard: 4 organoids x 3 reps, per-cycle
+# averaged over hundreds of beats), NOT from the 3 noisy sensor taps. Per-organoid
+# trans-gel ΔP amplitude, oriented port->U-bend, normalized to the port organoid:
+IMG_REP2  = (1.000, 1.481, 0.447, 0.243)      # clean rep (SNR up to 9.6) -- primary shape
+IMG_POOL  = (1.000, 1.173, 0.544, 0.401)      # SNR-weighted over 3 reps -- band edge
+# The imaging shows the peak is the 2nd organoid from the port (a hump), and the U-bend
+# organoid keeps ~24-40% of the port value -- gentler than the sensors' monotonic "93/7".
 
 def loop_drop(d, Q):
     """Full port-to-port pressure drop = trans-gel ΔP at the port end [Pa]."""
@@ -194,62 +207,66 @@ def strain(disp_um, span_mm, E, Q_mean=3.0/60/1e6):
     print(f"  -> strain {eps*100:.2f}%   -> ΔP {dP:.1f} Pa (E={E:.0f} Pa)   -> implied constriction bore {d*1e3:.2f} mm")
     return dict(strain=eps, dP_Pa=dP, bore_mm=d*1e3)
 
-def compartments(out, wells=(0.15, 0.38, 0.62, 0.85)):
-    """Sensor-anchored per-well compartment waveforms (corrected analog of a lumen-only
-    CFD's compartment figure). AC pulse front-loads along the arterial leg via gel+tubing
-    compliance; intra-leg values are a band (3 collinear taps underdetermine curvature)."""
+def compartments(out, port_anchor=GRAD_P2P_MMHG):
+    """Per-organoid trans-gel ΔP, with the gradient SHAPE from imaging (gold standard) and
+    the absolute SCALE from the sensor port ΔP. Corrected analog of a lumen-only CFD's
+    compartment-pressure figure. Primary curve = clean rep2; band = rep2..SNR-pooled.
+    Mechanism is gel+tubing compliance (Windkessel), not gel leakage; drive ~1.68 Hz."""
     import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
     from matplotlib.gridspec import GridSpec
     os.makedirs(out, exist_ok=True)
-    s = np.linspace(0, 1, 100)
-    exp_d = lambda a0, a1: a0*np.exp(-np.log(a0/a1)*s)
-    pow_d = lambda a0, a1, p: a0 + (a1-a0)*s**p
-    art_mid = exp_d(TAP_IN, TAP_MID)
-    art_lo = np.minimum.reduce([exp_d(TAP_IN,TAP_MID), pow_d(TAP_IN,TAP_MID,0.6), pow_d(TAP_IN,TAP_MID,1.0)])
-    art_hi = np.maximum.reduce([exp_d(TAP_IN,TAP_MID), pow_d(TAP_IN,TAP_MID,1.6), pow_d(TAP_IN,TAP_MID,1.0)])
-    ven_mid = TAP_MID + (TAP_OUT-TAP_MID)*s
-    ven_lo, ven_hi = ven_mid*0.92, ven_mid*1.08
-    ws = np.array(wells); WN = ["Well 1","Well 2","Well 3","Well 4"]; WC = ["#d1242f","#e8590c","#1f6feb","#2da44e"]
-    at = lambda e: np.interp(ws, s, e)
-    aw, awl, awh = at(art_mid), at(art_lo), at(art_hi)
-    vw, vwl, vwh = at(ven_mid), at(ven_lo), at(ven_hi)
-    art_mean_w = GRAD_MEAN_MMHG*(1-ws)
-    ph = np.linspace(0, 1, 240, endpoint=False); t = ph/F0_PULSE
+    WN = ["o1\n(port)","o2","o3","o4\n(U-bend)"]; WC = ["#d1242f","#e8590c","#1f6feb","#2da44e"]
+    xw = np.arange(4)
+    # imaging shape -> absolute mmHg via the port organoid = sensor port ΔP
+    amp_rep2 = np.array(IMG_REP2)*port_anchor
+    amp_pool = np.array(IMG_POOL)*port_anchor
+    amp_lo = np.minimum(amp_rep2, amp_pool); amp_hi = np.maximum(amp_rep2, amp_pool)
+    mean_w = amp_rep2*(GRAD_MEAN_MMHG/GRAD_P2P_MMHG)     # mean ΔP tracks amplitude shape
+    # sensor's (wrong) monotonic exp through the 2 arterial taps, at organoid positions
+    s_org = np.array([0.15,0.38,0.62,0.85])
+    sensor = TAP_IN*np.exp(-np.log(TAP_IN/TAP_MID)*s_org)
+    ph = np.linspace(0,1,240,endpoint=False); t = ph/F0_PULSE
     pulse = np.exp(-((ph-0.30)/0.12)**2) - 0.25*np.exp(-((ph-0.55)/0.18)**2)
-    pulse = pulse - pulse.mean(); pulse = pulse/(pulse.max()-pulse.min())
-    W = lambda amp, mean=0.0: mean + amp*pulse
-    fig = plt.figure(figsize=(13.5, 9.2)); gs = GridSpec(2, 2, figure=fig, hspace=0.34, wspace=0.26)
-    axa = fig.add_subplot(gs[0,0]); axa.plot(t, W(TAP_IN), "k", lw=2.4, label="Artery (input tap)")
+    pulse = pulse-pulse.mean(); pulse = pulse/(pulse.max()-pulse.min())
+    W = lambda amp, mean=0.0: mean+amp*pulse
+
+    fig = plt.figure(figsize=(14,4.8)); gs = GridSpec(1,3,figure=fig,wspace=0.30)
+    # (a) per-organoid trans-gel ΔP waveforms, imaging shape + sensor scale, pooled band
+    axa = fig.add_subplot(gs[0,0])
+    axa.plot(t, W(GRAD_P2P_MMHG, GRAD_MEAN_MMHG), "k--", lw=2.2, label="port anchor (sensor)")
     for j in range(4):
-        axa.plot(t, W(aw[j]), color=WC[j], lw=1.8, label=WN[j]); axa.fill_between(t, W(awl[j]), W(awh[j]), color=WC[j], alpha=0.15)
-    axa.set_title("a  Arterial-side compartment waveforms", loc="left", fontsize=10)
-    axa.set_xlabel("time (s)"); axa.set_ylabel("pulse pressure (mmHg)"); axa.legend(fontsize=7, ncol=2); axa.grid(alpha=0.2)
-    axb = fig.add_subplot(gs[0,1]); axb.plot(t, W(TAP_OUT), "k", lw=2.4, label="Vein (output tap)")
+        axa.plot(t, W(amp_rep2[j], mean_w[j]), color=WC[j], lw=1.9, label=WN[j].replace("\n"," "))
+        axa.fill_between(t, W(amp_lo[j], mean_w[j]), W(amp_hi[j], mean_w[j]), color=WC[j], alpha=0.15)
+    axa.axhline(0, color="0.6", lw=0.6)
+    axa.set_title("a  Per-organoid trans-gel ΔP(t)\n(imaging shape, sensor scale)", loc="left", fontsize=9.5)
+    axa.set_xlabel("time (s)"); axa.set_ylabel("ΔP (mmHg)"); axa.legend(fontsize=7, ncol=2); axa.grid(alpha=0.2)
+    # (b) per-organoid ΔP p2p: imaging vs the sensor's monotonic assumption
+    axb = fig.add_subplot(gs[0,1])
+    axb.bar(xw, amp_rep2, color=WC, alpha=0.85, label="imaging (rep2)")
     for j in range(4):
-        axb.plot(t, W(vw[j]), color=WC[j], lw=1.8, label=WN[j]); axb.fill_between(t, W(vwl[j]), W(vwh[j]), color=WC[j], alpha=0.15)
-    axb.set_title("b  Venous-side compartment waveforms", loc="left", fontsize=10)
-    axb.set_xlabel("time (s)"); axb.set_ylabel("pulse pressure (mmHg)"); axb.legend(fontsize=7, ncol=2); axb.grid(alpha=0.2); axb.set_ylim(axa.get_ylim())
-    axc = fig.add_subplot(gs[1,0]); axc.plot(t, W(GRAD_P2P_MMHG, GRAD_MEAN_MMHG), "k--", lw=2.4, label="Imposed (port) ΔP")
-    for j in range(4):
-        axc.plot(t, W(aw[j]-vw[j], art_mean_w[j]), color=WC[j], lw=1.9, label=WN[j])
-        axc.fill_between(t, W(awl[j]-vwh[j], art_mean_w[j]), W(awh[j]-vwl[j], art_mean_w[j]), color=WC[j], alpha=0.15)
-    axc.axhline(0, color="0.6", lw=0.6); axc.set_title("c  Compartment-wise trans-gel ΔP (sensor-anchored)", loc="left", fontsize=10)
-    axc.set_xlabel("time (s)"); axc.set_ylabel("ΔP (mmHg)"); axc.legend(fontsize=7, ncol=2); axc.grid(alpha=0.2)
-    axd = fig.add_subplot(gs[1,1]); xw = np.arange(4)
-    axd.bar(xw-0.18, aw, width=0.34, color=WC, alpha=0.85, label="arterial pulse (p2p)")
-    axd.bar(xw+0.18, vw, width=0.34, color="#8aa0b5", alpha=0.9, label="venous pulse (p2p)")
-    for j in range(4):
-        axd.errorbar(xw[j]-0.18, aw[j], yerr=[[aw[j]-awl[j]],[awh[j]-aw[j]]], fmt="none", ecolor="k", capsize=3, lw=1)
-    axd.set_xticks(xw); axd.set_xticklabels(WN); axd.set_ylabel("pulse pressure p2p (mmHg)")
-    axd.set_title("d  Front-loaded fan-out across wells (near-port ≫ near-U-bend)", loc="left", fontsize=10)
-    axd.legend(fontsize=8); axd.grid(alpha=0.2, axis="y")
-    fig.suptitle("Trans-gel compartment pressures — sensor-anchored Windkessel model "
-                 "(compliance, not gel leakage; pulse %.2f Hz)" % F0_PULSE, y=0.99, fontsize=11)
+        axb.errorbar(xw[j], amp_rep2[j], yerr=[[max(0,amp_rep2[j]-amp_lo[j])],[max(0,amp_hi[j]-amp_rep2[j])]],
+                     fmt="none", ecolor="k", capsize=3, lw=1)
+    axb.plot(xw, sensor, "o--", color="0.4", lw=2, ms=7, label="sensor 93/7 (monotonic)")
+    axb.set_xticks(xw); axb.set_xticklabels(WN, fontsize=8); axb.set_ylabel("ΔP pulse p2p (mmHg)")
+    axb.set_title("b  Gradient: imaging (hump) vs sensor (monotonic)", loc="left", fontsize=9.5)
+    axb.legend(fontsize=8); axb.grid(alpha=0.2, axis="y")
+    # (c) front-loading summary: U-bend organoid as % of port
+    axc = fig.add_subplot(gs[0,2])
+    vals = [IMG_REP2[3]/IMG_REP2[0], IMG_POOL[3]/IMG_POOL[0], TAP_MID/TAP_IN, TAP_OUT/TAP_IN]
+    labs = ["imaging\nrep2","imaging\npooled","sensor\nU-bend/in","sensor\nout/in"]
+    axc.bar(range(4), vals, color=["#d1242f","k","0.45","0.65"], alpha=0.85)
+    for i,v in enumerate(vals): axc.text(i, v+0.01, f"{v*100:.0f}%", ha="center", fontsize=9)
+    axc.set_xticks(range(4)); axc.set_xticklabels(labs, fontsize=8)
+    axc.set_ylabel("U-bend organoid ΔP / port"); axc.set_ylim(0,0.5)
+    axc.set_title("c  How front-loaded, really\n(imaging ~2x gentler)", loc="left", fontsize=9.5); axc.grid(alpha=0.2, axis="y")
+    fig.suptitle("Trans-gel compartment ΔP — gradient from IMAGING (gold standard), scale from the sensor port tap; "
+                 "compliance Windkessel, pulse %.2f Hz" % F0_PULSE, y=1.02, fontsize=10.5)
     fig.savefig(f"{out}/compartments.png", dpi=150, bbox_inches="tight")
     print(f"wrote {out}/compartments.png")
-    print("per-well arterial pulse p2p (mmHg):", np.round(aw,2))
-    print("per-well compartment  ΔP  p2p (mmHg):", np.round(aw-vw,2))
-    print("fan-out Well1/Well4 = %.1fx (a lumen-only rigid-wall CFD gives ~1x, clustered)" % (aw[0]/aw[-1]))
+    print("per-organoid ΔP p2p (mmHg), imaging rep2 shape x sensor scale:", np.round(amp_rep2,2))
+    print("  pooled-band edge:", np.round(amp_pool,2))
+    print("U-bend/port: imaging rep2 %.0f%%  pooled %.0f%%  (sensor said %.0f%%)" %
+          (100*IMG_REP2[3]/IMG_REP2[0], 100*IMG_POOL[3]/IMG_POOL[0], 100*TAP_MID/TAP_IN))
 
 def calibrate(amps, anchor_p2p=GRAD_P2P_MMHG):
     """B: convert imaged per-organoid displacement amplitudes (arbitrary units, near-port
