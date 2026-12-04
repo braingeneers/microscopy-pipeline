@@ -26,7 +26,8 @@ STL = "/root/.claude/uploads/5a2c4c1a-7895-52df-afe5-098ca27a261b/0ca7f0ef-V_2.1
 FILL = 0.70                      # GelMA fill fraction of chamber depth
 D_GEL_LUMEN = 1.8                # rod-molded lumen in the gel (mm)
 P_IN, P_MID, P_OUT = 9.26, 1.90, 1.33
-CMAP = cm.RdBu_r
+CMAP = cm.YlOrRd          # sequential: reads linearly, no artificial midpoint
+P_LO = 0.0                 # colour scale anchored at 0 mmHg so magnitude is not exaggerated
 H = 0.25                         # voxel size (mm)
 T0 = time.time()
 def log(*a): print("[%6.1fs]" % (time.time() - T0), *a, flush=True)
@@ -167,7 +168,7 @@ def gel_at(p, solid):
     lm, _ = lumen_fields(p[..., 0], p[..., 1], p[..., 2])
     return ok & GELD[q[0], q[1], q[2]] & ~solid & (p[..., 2] < ZTOP) & (np.hypot(p[..., 0], p[..., 1]) < RIN + 0.3) & ~lm
 def pcolor(p):
-    return CMAP(np.clip((p - P_OUT) / (P_IN - P_OUT), 0, 1))[..., :3]
+    return CMAP(np.clip((p - P_LO) / (P_IN - P_LO), 0, 1))[..., :3]
 
 # ───────────────── meshes ─────────────────
 def smooth_normals(tri, cos_thr=np.cos(np.radians(38))):
@@ -381,7 +382,7 @@ def verify():
         o = [k for k in range(3) if k != axis]
         ext = [u0 - res / 2, u0 + res * solid.shape[0], v0 - res / 2, v0 + res * solid.shape[1]]
         axp.imshow(np.where(solid, 0.80, 1.0).T, origin="lower", extent=ext, cmap="gray", vmin=0, vmax=1, interpolation="nearest")
-        im = axp.imshow(pr.T, origin="lower", extent=ext, cmap=CMAP, vmin=P_OUT, vmax=P_IN, interpolation="nearest")
+        im = axp.imshow(pr.T, origin="lower", extent=ext, cmap=CMAP, vmin=P_LO, vmax=P_IN, interpolation="nearest")
         axp.add_collection(LineCollection(section(axis, val), colors="k", linewidths=0.7))
         if axis == 1:
             axp.set_xlim(-19.5, 19.5); axp.set_ylim(-4.5, 18)
@@ -426,7 +427,7 @@ def scene():
         for sp_ in a.spines.values(): sp_.set_color("0.8")
         a.set_title(title, fontsize=12.5, loc="left", pad=5)
     cax = fig.add_axes([0.955, 0.15, 0.011, 0.62])
-    cb = fig.colorbar(cm.ScalarMappable(cmap=CMAP, norm=plt.Normalize(P_OUT, P_IN)), cax=cax); cb.set_label("gel pressure (mmHg)", fontsize=11)
+    cb = fig.colorbar(cm.ScalarMappable(cmap=CMAP, norm=plt.Normalize(P_LO, P_IN)), cax=cax); cb.set_label("gel pressure (mmHg)", fontsize=11)
     fig.text(0.01, 0.985, "Two-channel U-bend bioreactor (STL, mm) with simulated hydrogel pressure field — one scene, one camera, one z-buffer per panel", fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.953, "Grey = STL solid (opaque, shaded); slate = STL cut face; colour = gel. Gel domain = empty space inside the wall (R=%.1f) from trough floor z=%.1f up to z=%.2f (70 %% of %.1f mm depth),\n"
              "with %.1f mm molded lumens on the STL bore axes (z=%.2f). Arterial lumen (left, x<0) %.2f→%.2f mmHg, venous %.2f→%.2f."
@@ -451,7 +452,7 @@ def rot(nf=48, Wg=600, Hg=520):
     import cv2
     for fr in frames:
         fr[Hg - 26:Hg - 12, 14:194] = bar.repeat(2, 0)[:14]
-        cv2.putText(fr, "%.2f" % P_OUT, (14, Hg - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (60, 60, 60), 1, cv2.LINE_AA)
+        cv2.putText(fr, "%.0f" % P_LO, (14, Hg - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (60, 60, 60), 1, cv2.LINE_AA)
         cv2.putText(fr, "%.2f mmHg" % P_IN, (150, Hg - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (60, 60, 60), 1, cv2.LINE_AA)
         cv2.putText(fr, "gel pressure in the STL cavity (quarter cut-away)", (12, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (40, 40, 40), 1, cv2.LINE_AA)
     rawp = f"{S}/_rot.raw"; np.stack(frames).tofile(rawp)
