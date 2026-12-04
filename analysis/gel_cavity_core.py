@@ -108,7 +108,7 @@ def slice_mask(axis, val, u, v):
 
 # ───────────────────────── model container ─────────────────────────
 class Model: pass
-M = Model()
+M = Model(); M._lap = None
 
 def _measure():
     xs = np.arange(-19, 19, 0.02) + 0.0013; zp = np.arange(-3.6, 17.3, 0.05) + 0.0031; ysec = 3.0
@@ -270,11 +270,14 @@ def lumen_state(ph, s=None, elastic=True):
     return out
 
 # ───────────────────────── gel solves ─────────────────────────
-def _solve():
-    GEL, DIR, SOL = M.GEL, M.DIR, M.SOL
+def _laplace_system():
+    """Assemble (once) the gel Laplace operator: lumen walls Dirichlet, free top p=0, plastic no-flux."""
+    if getattr(M, "_lap", None) is not None: return M._lap
+    GEL, DIR = M.GEL, M.DIR
     X, Y, Z = np.meshgrid(M.xg, M.yg, M.zg, indexing="ij")
     Pd = np.stack([X[DIR], Y[DIR], np.full(DIR.sum(), M.ZL)], 1)
-    Pd[:, 0] = np.where(Pd[:, 0] < M.XC, M.LUM["art"]["x"], M.LUM["ven"]["x"])
+    isart = Pd[:, 0] < M.XC
+    Pd[:, 0] = np.where(isart, M.LUM["art"]["x"], M.LUM["ven"]["x"])
     sd = path_s(Pd)
     idx = -np.ones(GEL.shape, np.int64); idx[GEL] = np.arange(GEL.sum()); N = int(GEL.sum())
     didx = -np.ones(GEL.shape, np.int64); didx[DIR] = np.arange(DIR.sum())
@@ -286,44 +289,59 @@ def _solve():
             a, b = tuple(sa), tuple(sb)
             gg = GEL[a] & GEL[b]; rows.append(idx[a][gg]); cols.append(idx[b][gg]); np.add.at(diag, idx[a][gg], 1)
             gd = GEL[a] & DIR[b]; np.add.at(diag, idx[a][gd], 1); drow.append(idx[a][gd]); dcol.append(didx[b][gd])
-    # free top surface: p = 0 half a voxel above the top gel layer
-    top = GEL & (Z > M.ZTOP - H); np.add.at(diag, idx[top], 2.0)
+    top = GEL & (Z > M.ZTOP - H); np.add.at(diag, idx[top], 2.0)       # p = 0 half a voxel above the top layer
     rows = np.concatenate(rows); cols = np.concatenate(cols); drow = np.concatenate(drow); dcol = np.concatenate(dcol)
     A = sp.csr_matrix((np.r_[-np.ones(len(rows)), diag], (np.r_[rows, np.arange(N)], np.r_[cols, np.arange(N)])), shape=(N, N))
     B = sp.csr_matrix((np.ones(len(drow)), (drow, dcol)), shape=(N, int(DIR.sum())))
-    Minv = sp.diags(1 / diag)
-    M.PHI = []; M.GRAD = []
-    for name, tab in (("A", M.s_A), ("v0", M.s_v0), ("v1", M.s_v1)):
-        bc = np.interp(sd, M.s, tab)
-        sol, info = spla.cg(A, B @ bc, rtol=1e-8, maxiter=30000, M=Minv)
-        log("gel solve %-2s: CG info %d, BC range %.3f..%.3f, gel range %.3f..%.3f" % (name, info, bc.min(), bc.max(), sol.min(), sol.max()))
-        F = np.full(GEL.shape, np.nan, np.float32); F[GEL] = sol; F[DIR] = bc
-        F[(~GEL) & (~DIR) & (~SOL) & (Z > M.ZTOP)] = 0.0       # air above the free surface
-        known = ~np.isnan(F)
-        ii = ndi.distance_transform_edt(~known, return_distances=False, return_indices=True)
-        Ff = F[tuple(ii)]
-        M.PHI.append(Ff)
-        # gradient (mmHg/mm) with one-sided differences at no-flux plastic
-        Fg = np.where(GEL | DIR | ((Z > M.ZTOP) & ~SOL), Ff, np.nan)
-        g = []
-        for ax in range(3):
-            fwd = np.diff(Fg, axis=ax, append=np.nan) / H; bwd = np.diff(Fg, axis=ax, prepend=np.nan) / H
-            fwd = np.where(np.isnan(fwd), 0, fwd); bwd = np.where(np.isnan(bwd), 0, bwd)
-            g.append(((fwd + bwd) / 2).astype(np.float32))    # no-flux side contributes 0
-        M.GRAD.append(np.stack(g, -1))
-    M.PHI = np.stack(M.PHI); M.GRAD = np.stack(M.GRAD)
-    # total seepage leaving each gel lumen wall at peak systole (for the Darcy/lumen flow ratio)
-    w = 1.0; pg = M.PHI[0] * w + M.PHI[1] + (w - W_MEAN) * M.PHI[2]
-    flux = {"art": 0.0, "ven": 0.0}
+    M._lap = dict(A=A, B=B, Minv=sp.diags(1 / diag), sd=sd, isart=isart, yd=Pd[:, 1], Z=Z, X=X)
+    return M._lap
+
+def laplace_field(bc, name=""):
+    """Solve for Dirichlet values `bc` on the lumen (DIR) voxels -> (filled field, gradient field [per mm])."""
+    L = _laplace_system(); GEL, DIR, SOL, Z = M.GEL, M.DIR, M.SOL, L["Z"]
+    sol, info = spla.cg(L["A"], L["B"] @ bc, rtol=1e-8, maxiter=30000, M=L["Minv"])
+    if name: log("gel solve %-6s: CG info %d, BC range %.3f..%.3f, gel range %.3f..%.3f" % (name, info, bc.min(), bc.max(), sol.min(), sol.max()))
+    F = np.full(GEL.shape, np.nan, np.float32); F[GEL] = sol; F[DIR] = bc
+    F[(~GEL) & (~DIR) & (~SOL) & (Z > M.ZTOP)] = 0.0           # air above the free surface
+    known = ~np.isnan(F)
+    ii = ndi.distance_transform_edt(~known, return_distances=False, return_indices=True)
+    Ff = F[tuple(ii)]
+    Fg = np.where(GEL | DIR | ((Z > M.ZTOP) & ~SOL), Ff, np.nan)
+    g = []
+    for ax in range(3):
+        fwd = np.diff(Fg, axis=ax, append=np.nan) / H; bwd = np.diff(Fg, axis=ax, prepend=np.nan) / H
+        fwd = np.where(np.isnan(fwd), 0, fwd); bwd = np.where(np.isnan(bwd), 0, bwd)
+        g.append(((fwd + bwd) / 2).astype(np.float32))        # no-flux side contributes 0
+    return Ff, np.stack(g, -1)
+
+def wall_flux(pg):
+    """Darcy flux through the lumen walls and the free surface for a filled gel pressure field pg [mmHg].
+    Returns dict: art/ven = outflow from the lumen into the gel per y-layer [m^3/s per voxel layer], y, top = q_z map [m/s]."""
+    GEL, DIR = M.GEL, M.DIR; X = _laplace_system()["X"]
+    out = {"art": np.zeros(len(M.yg)), "ven": np.zeros(len(M.yg)), "y": M.yg}
     for ax in range(3):
         for sgn in (1, -1):
             sa = [slice(None)] * 3; sb = [slice(None)] * 3
             sa[ax] = slice(0, -1) if sgn == 1 else slice(1, None); sb[ax] = slice(1, None) if sgn == 1 else slice(0, -1)
             a, b = tuple(sa), tuple(sb); gd = GEL[a] & DIR[b]
             q = K_GEL / MU * (pg[b][gd] - pg[a][gd]) * MMHG / (H * 1e-3) * (H * 1e-3) ** 2     # m^3/s per face
-            isart = X[b][gd] < M.XC
-            flux["art"] += float(q[isart].sum()); flux["ven"] += float(q[~isart].sum())
-    M.seep_flux = flux
+            jy = np.where(gd)[1] + (0 if (ax != 1 or sgn == 1) else 1)
+            jy = np.clip(jy, 0, len(M.yg) - 1); isart = X[b][gd] < M.XC
+            out["art"] += np.bincount(jy[isart], weights=q[isart], minlength=len(M.yg))
+            out["ven"] += np.bincount(jy[~isart], weights=q[~isart], minlength=len(M.yg))
+    kt = np.searchsorted(M.zg, M.ZTOP) - 1
+    out["top"] = np.where(GEL[:, :, kt], K_GEL / MU * pg[:, :, kt] * MMHG / (H / 2 * 1e-3), np.nan)   # m/s upward
+    return out
+
+def _solve():
+    L = _laplace_system(); sd = L["sd"]
+    M.PHI = []; M.GRAD = []
+    for name, tab in (("A", M.s_A), ("v0", M.s_v0), ("v1", M.s_v1)):
+        Ff, g = laplace_field(np.interp(sd, M.s, tab), name); M.PHI.append(Ff); M.GRAD.append(g)
+    M.PHI = np.stack(M.PHI); M.GRAD = np.stack(M.GRAD)
+    w = 1.0; pg = M.PHI[0] * w + M.PHI[1] + (w - W_MEAN) * M.PHI[2]
+    wf = wall_flux(pg); M.seep_flux = {"art": float(wf["art"].sum()), "ven": float(wf["ven"].sum())}
+
 
 def gel_coeffs(ph):
     w = float(waveform(ph)); return np.array([w, 1.0, w - W_MEAN], np.float32)

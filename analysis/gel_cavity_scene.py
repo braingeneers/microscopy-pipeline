@@ -31,6 +31,9 @@ C.DEV_RGB[:] = (0.86, 0.86, 0.85); C.CAP_RGB[:] = (0.50, 0.50, 0.50)
 LABEL = {"p": "pressure above outlet diastolic (mmHg)", "f": "speed (mm/s, log): perfusate mean velocity / gel Darcy seepage", "r": "Reynolds number (local bore, local mean velocity)"}
 CMN = {"p": (CM_P, N_P), "f": (CM_F, N_F), "r": (CM_R, N_R)}
 OUT = "."
+SUF = ""                    # filename suffix (e.g. "_coupled" when gel_cavity_extra installs the coupled model)
+SUBTITLE = None             # override of the anchoring subtitle
+TAG = ""                    # appended to figure titles
 
 def color_fns(q, ph):
     """-> gel_rgb(P), fluid_rgb(P) for quantity q in {'p','f','r'} at phase ph."""
@@ -70,6 +73,7 @@ def views():
         quarter=dict(az=-150, el=34, planes=[(0, xA, -1), (1, 3.0, -1)]))
 
 def subtitle():
+    if SUBTITLE: return SUBTITLE
     return ("ANCHORS — geometry: STL (lumen axes, bores %.1f / %.1f mm, U-bend, stubs) + 1.8 mm rod-molded gel lumens, GelMA to 70 %% depth.  "
             "Scale: 3 sensor taps = pulse amplitude in the rigid plastic (inlet %.2f, U-bend %.2f, outlet %.2f mmHg p-p).\n"
             "Gradient shape along the gel span: imaging per-organoid profile (gold standard); all attenuation is put in the compliant gel lumens. "
@@ -156,9 +160,9 @@ def fig_pressure():
             txt(ax, vis, [0, 3, M.ZTOP], "free gel surface, p = 0", dy=16, fontsize=9.5)
         log("pressure panel", key)
     cbar(fig, fig.add_axes([0.955, 0.15, 0.011, 0.6]), "p")
-    fig.text(0.01, 0.988, "Pressure at peak systole — gel and perfusate along the whole path, one scene / one camera / one z-buffer per panel", fontsize=16, va="top", weight="bold")
+    fig.text(0.01, 0.988, "Pressure at peak systole — gel and perfusate along the whole path, one scene / one camera / one z-buffer per panel" + TAG, fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.953, subtitle(), fontsize=9.6, va="top", color="0.25", linespacing=1.35)
-    fig.savefig(f"{OUT}/final_pressure.png", dpi=100); plt.close(fig); log("wrote final_pressure.png")
+    fig.savefig(f"{OUT}/final_pressure{SUF}.png", dpi=100); plt.close(fig); log("wrote final_pressure%s.png" % SUF)
 
 def fig_flow():
     V = views(); ph = PH_PEAK; a = C.anchors()
@@ -186,12 +190,12 @@ def fig_flow():
     cb.ax.text(-0.6, 0.125, "imaged gel (solid) motion\n0.10–0.15 mm/s, poroelastic\n(not a fluid flux)", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5)
     cb.ax.text(-0.6, 30, "perfusate in\nlumens/tubes", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5, color="#0b4d1c")
     cb.ax.text(-0.6, 8e-6, "gel Darcy\nseepage", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5, color="#2e7d32")
-    fig.text(0.01, 0.988, "Flow speed at peak systole — perfusate in the lumens and Darcy seepage through the gel on ONE log scale; arrows = direction only", fontsize=16, va="top", weight="bold")
+    fig.text(0.01, 0.988, "Flow speed at peak systole — perfusate and gel Darcy seepage on ONE log scale; arrows = direction only" + TAG, fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.957, subtitle() + "\nPeak lumen velocity: arterial gel lumen %.1f cm/s (mean %.1f), venous %.1f.  Gel seepage: median %.1e, 99th pct %.1e, max %.1e mm/s (%.0f nm/s at the arterial lumen wall) "
              "— total seepage out of the arterial lumen = %.0e of the peak lumen flow."
              % (a["rows"][2]["Upeak"], a["rows"][2]["Umean"], a["rows"][4]["Upeak"], a["seep_med"], a["seep_p99"], a["seep_max"], a["seep_max"] * 1e6, a["seep_ratio"]),
              fontsize=9.6, va="top", color="0.25", linespacing=1.35)
-    fig.savefig(f"{OUT}/final_flow.png", dpi=100); plt.close(fig); log("wrote final_flow.png")
+    fig.savefig(f"{OUT}/final_flow{SUF}.png", dpi=100); plt.close(fig); log("wrote final_flow%s.png" % SUF)
 
 def shade_spans(ax):
     for m, c in ((M.s_gel & M.s_art, "#c6dbef"), (M.s_gel & ~M.s_art, "#c6dbef")):
@@ -218,21 +222,21 @@ def fig_reynolds():
     cbar(fig, fig.add_axes([0.952, 0.42, 0.010, 0.42]), "r")
     phs = np.linspace(0, 1, 240, endpoint=False); sts = [C.lumen_state(p) for p in phs]; str_ = [C.lumen_state(p, elastic=False) for p in phs]
     ax = fig.add_subplot(gs[1, 0]); shade_spans(ax)
-    ax.plot(M.s, M.s_D, color="0.2", lw=2, label="bore (STL; 1.8 mm rod in gel)"); ax.plot(M.s, C.lumen_state(PH_PEAK)["D"], color="#6a51a3", lw=1.6, ls="--", label="gel lumen at peak (5 % dilation: ESTIMATE)")
+    ax.plot(M.s, M.s_D, color="0.2", lw=2, label="bore (STL; 1.8 mm rod in gel)"); ax.plot(M.s, C.lumen_state(PH_PEAK)["D"], color="#6a51a3", lw=1.6, ls="--", label="gel lumen at peak systole (dilated)")
     ax.set_ylabel("bore diameter (mm)"); ax.set_ylim(0, 4); ax.legend(fontsize=8.5, loc="lower center"); ax.set_title("C  Local bore along the path (blue = gel-lumen spans, grey = U-bend)", loc="left", fontsize=11)
     ax = fig.add_subplot(gs[1, 1]); shade_spans(ax)
     Umax = np.max([s["U"] for s in sts], 0) * 100; Umin = np.min([s["U"] for s in sts], 0) * 100; Um = np.mean([s["U"] for s in sts], 0) * 100
     ax.fill_between(M.s, Umin, Umax, color="#a1d99b", alpha=0.6, label="range over the cycle"); ax.plot(M.s, Um, color="#00441b", lw=2, label="cycle mean"); ax.plot(M.s, Umax, color="#238b45", lw=1.2, label="peak systole")
-    ax.axhline(0, color="k", lw=0.6); ax.set_ylabel("mean velocity (cm/s)"); ax.legend(fontsize=8.5); ax.set_title("D  Perfusate velocity (pulsatility damped ∝ pressure amplitude: ASSUMED)", loc="left", fontsize=11)
+    ax.axhline(0, color="k", lw=0.6); ax.set_ylabel("mean velocity (cm/s)"); ax.legend(fontsize=8.5); ax.set_title("D  Perfusate velocity" + ("" if SUBTITLE else " (pulsatility damped ∝ pressure amplitude: ASSUMED)"), loc="left", fontsize=11)
     ax = fig.add_subplot(gs[1, 2]); shade_spans(ax)
     Rmax = np.max([s["Re"] for s in sts], 0); Rr = np.max([s["Re"] for s in str_], 0); Rm = C.RHO * Um / 100 * M.s_D * 1e-3 / C.MU
     ax.plot(M.s, Rr, color="0.45", lw=1.4, ls="--", label="peak, rigid lumen"); ax.plot(M.s, Rmax, color="#3f007d", lw=2, label="peak, dilating gel lumen"); ax.plot(M.s, Rm, color="#9e9ac8", lw=2, label="cycle mean")
     ax.set_ylabel("Reynolds number"); ax.set_ylim(0, 240); ax.legend(fontsize=8.5); ax.set_title("E  Re = ρ U D / µ  (laminar everywhere; Womersley ≈ %.1f in the gel lumen)" % a["womersley_gel"], loc="left", fontsize=11)
-    fig.text(0.01, 0.988, "Reynolds number along the flow path — local STL bore × local mean velocity", fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.957, subtitle() + "\nElastic effect: the gel lumen dilates with the pulse (5 %% at the inlet end is an ESTIMATE, scaled by the local pulse amplitude), which lowers peak Re there by ≈ %.0f %% (Re ∝ Q/D). "
+    fig.text(0.01, 0.988, "Reynolds number along the flow path — local STL bore × local mean velocity" + TAG, fontsize=16, va="top", weight="bold")
+    fig.text(0.01, 0.957, subtitle() + "\nElastic effect: the gel lumen dilates with the pulse (%s), which lowers peak Re there by ≈ %.0f %% (Re ∝ Q/D). "
              "Brief flow reversal at the inlet in diastole follows from mean + ×5 peak with the assumed waveform; it is not measured."
-             % (100 * (1 - Rmax[M.s_gel & M.s_art].max() / Rr[M.s_gel & M.s_art].max())), fontsize=9.6, va="top", color="0.25", linespacing=1.35)
-    fig.savefig(f"{OUT}/final_reynolds.png", dpi=100); plt.close(fig); log("wrote final_reynolds.png")
+             % ("from the 3D elastic compliance" if SUBTITLE else "5 % at the inlet end is an ESTIMATE, scaled by the local pulse amplitude", 100 * (1 - Rmax[M.s_gel & M.s_art].max() / Rr[M.s_gel & M.s_art].max())), fontsize=9.6, va="top", color="0.25", linespacing=1.35)
+    fig.savefig(f"{OUT}/final_reynolds{SUF}.png", dpi=100); plt.close(fig); log("wrote final_reynolds%s.png" % SUF)
 
 PHASES = [0.0, 0.14, PH_PEAK, 0.36, 0.50, 0.75]
 def fig_timeseries():
@@ -241,7 +245,7 @@ def fig_timeseries():
     gs = fig.add_gridspec(4, 6, left=0.045, right=0.985, top=0.905, bottom=0.085, wspace=0.03, hspace=0.16, height_ratios=[0.62, 1, 1, 1])
     axw = fig.add_axes([0.2, 0.815, 0.6, 0.095]); pp = np.linspace(0, 1, 400)
     st0 = [C.lumen_state(p, s=np.array([0.0])) for p in pp]
-    axw.plot(pp, [TAP_IN * C.waveform(p) for p in pp], color="#08519c", lw=2, label="inlet pulse pressure (mmHg; 9.26 p-p MEASURED)")
+    axw.plot(pp, [C.lumen_state(p, s=np.array([0.0]))["p"][0] for p in pp], color="#08519c", lw=2, label="inlet pressure (mmHg above outlet diastolic)")
     axw.plot(pp, [s["Q"][0] / C.Q_MEAN for s in st0], color="#238b45", lw=2, label="inlet flow / mean (mean, ×5 peak MEASURED; shape ASSUMED)")
     axw.axhline(0, color="k", lw=0.5)
     for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, 10.6, "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
@@ -259,9 +263,9 @@ def fig_timeseries():
         log("timeseries row", q)
     for r, q in enumerate("pfr"):
         cax = fig.add_axes([0.045 + 0.32 * r, 0.045, 0.27, 0.013]); cb = cbar(fig, cax, q, orientation="horizontal"); cb.set_label(LABEL[q], fontsize=9)
-    fig.text(0.01, 0.99, "One pump cycle — pressure, flow speed and Reynolds number at six phases (cut at lumen-axis height, top-down; fixed colour scales)", fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.955, "Inlet at top right, U-bend at left, outlet at bottom right. Pulse amplitude is lost along the two gel-lumen spans (compliance), not by viscous drop; gel seepage direction follows the instantaneous pressure gradient.", fontsize=10, va="top", color="0.25")
-    fig.savefig(f"{OUT}/final_timeseries.png", dpi=100); plt.close(fig); log("wrote final_timeseries.png")
+    fig.text(0.01, 0.99, "One pump cycle — pressure, flow speed and Reynolds number at six phases (lumen-axis cut, top-down; fixed colour scales)" + TAG, fontsize=16, va="top", weight="bold")
+    fig.text(0.01, 0.955, "Inlet at top right, U-bend at left, outlet at bottom right. " + ("" if SUBTITLE else "Pulse amplitude is lost along the two gel-lumen spans (compliance), not by viscous drop; ") + "Gel seepage direction follows the instantaneous pressure gradient.", fontsize=10, va="top", color="0.25")
+    fig.savefig(f"{OUT}/final_timeseries{SUF}.png", dpi=100); plt.close(fig); log("wrote final_timeseries%s.png" % SUF)
 
 def gifs(nf=30):
     import imageio_ffmpeg
@@ -287,7 +291,7 @@ def gifs(nf=30):
             aw = fig.add_axes([0.66, 0.045, 0.31, 0.105]); aw.plot(pp, C.waveform(pp), color="0.3", lw=1.3); aw.plot([ph], [C.waveform(ph)], "o", color="#cb181d", ms=6)
             aw.set_xlim(0, 1); aw.set_ylim(-0.08, 1.12); aw.set_xticks([]); aw.set_yticks([]); aw.set_title("pump pulse, t = %3.0f ms of %.0f" % (1e3 * ph / C.F0_PULSE, 1e3 / C.F0_PULSE), fontsize=8, pad=2)
             cv = FigureCanvasAgg(fig); cv.draw(); frames.append(np.asarray(cv.buffer_rgba())[..., :3].copy()); plt.close(fig)
-        Hh, W = frames[0].shape[:2]; rawp = f"{OUT}/_g.raw"; np.stack(frames).tofile(rawp); pal = f"{OUT}/_pal.png"; gif = f"{OUT}/final_{name}_cycle.gif"
+        Hh, W = frames[0].shape[:2]; rawp = f"{OUT}/_g.raw"; np.stack(frames).tofile(rawp); pal = f"{OUT}/_pal.png"; gif = f"{OUT}/final_{name}{SUF}_cycle.gif"
         inp = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (W, Hh), "-r", "10", "-i", rawp]
         subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error", *inp, "-vf", "palettegen=max_colors=256:stats_mode=full", pal], check=True)
         subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error", *inp, "-i", pal, "-lavfi", "paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", "-loop", "0", gif], check=True)
