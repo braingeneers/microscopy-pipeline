@@ -137,11 +137,11 @@ def fig_deformation():
     ax.set_title("D  Deformed shape of the y = 3 mm section, displacement ×%d (dashed = undeformed gel)" % FX, loc="left", fontsize=11)
     ax.text(0.02, 0.03, "Gel bonded to plastic at floor/walls; free top surface heaves; the lumen gaps open", transform=ax.transAxes, fontsize=8.5, color="0.3")
     # E: dilation along lumens
-    ax = fig.add_subplot(g2[0, 1]); span = np.abs(el.yg) < M.YT - 0.4; cols = {1e3: "#fdae6b", 3e3: "#d94801", 10e3: "#7f2704"}
+    ax = fig.add_subplot(g2[0, 1]); span = np.abs(el.yg) < M.YT - 0.4; cols = {3e3: "#fdae6b", 10e3: "#d94801", e_video(): "#7f2704"}
     for E, c in cols.items():
         d, Vst, _ = dilation_pp(E)
-        ax.plot(el.yg[span], 100 * d["art"][span], color=c, lw=2, label="arterial, E = %g kPa" % (E / 1e3)); ax.plot(el.yg[span], 100 * d["ven"][span], color=c, lw=1.6, ls="--", label="venous, E = %g kPa" % (E / 1e3))
-    ax.axhline(1.3, color="k", lw=1); ax.text(el.yg[span][0], 1.6, "imaged lumen dilation ~1.3 %", fontsize=8.5)
+        ax.plot(el.yg[span], 100 * d["art"][span], color=c, lw=2, label="arterial, E = %.3g kPa%s" % (E / 1e3, " (video fit)" if E == e_video() else "")); ax.plot(el.yg[span], 100 * d["ven"][span], color=c, lw=1.6, ls="--", label="venous, E = %.3g kPa" % (E / 1e3))
+    ax.axhline(1.3, color="k", lw=1); ax.text(el.yg[span][0], 1.6, "video: lumen dilation ~1.3 %", fontsize=8.5)
     ax.set_yscale("log"); ax.set_ylim(0.1, 150); ax.set_xlabel("position along the gel span y (mm)   [U-bend end −y, port end +y]"); ax.set_ylabel("lumen diameter change, peak-to-peak (%)")
     ax.legend(fontsize=7.8, ncol=2, loc="lower left"); ax.grid(alpha=0.3, which="both"); ax.set_title("E  Lumen dilation along each lumen (linear: ∝ 1/E)", loc="left", fontsize=11)
     # F: heave
@@ -160,30 +160,33 @@ def fig_deformation():
     ax = fig.add_subplot(g2[1, 1:]); ax.axis("off"); ax.set_title("H  Comparison with imaging and with the damping budget", loc="left", fontsize=11)
     rows = comparison(); ax.text(0.08, 0.97, rows, transform=ax.transAxes, va="top", fontsize=9.6, family="DejaVu Sans Mono", linespacing=1.45)
     fig.text(0.01, 0.99, "Gel deformation driven by the anchored lumen pressures — 3D linear elasticity, E = 3 kPa, ν = %.3f (undrained, near-incompressible), at peak systole" % NU, fontsize=15.5, va="top", weight="bold")
-    fig.text(0.01, 0.962, "PREDICTED: displacement for the anchored pressure p(s,t) on the lumen walls (measured sensor amplitudes and waveform + imaging gradient shape).  ASSUMED: E = 3 kPa (literature, not measured), gel bonded to plastic, linear/small strain, "
-             "no drainage, pressure in phase along the lumens.  Displacement is relative to the diastolic state.\nE = 1 and 10 kPa are exact rescales (u ∝ 1/E): panel E and the table.  At 3 kPa the strain is not small, so treat the 3 kPa numbers as an upper bound on a linear model.", fontsize=9.4, va="top", color="0.25", linespacing=1.35)
+    fig.text(0.01, 0.962, "COMPUTED displacement for the anchored lumen pressure p(s,t): SENSOR-ESTIMATED tap pressures + waveform, VIDEO-constrained gradient shape along the gel.  ASSUMED: E = 3 kPa (literature) as drawn, gel bonded to plastic, small strain, no drainage.\n"
+             "The VIDEO-constrained stiffness from the imaged gel speed is E ≈ 10–16 kPa (table H); every field here scales exactly as 1/E (panel E and table give 1, 10 kPa and the video fit). At 3 kPa the strain is not small, so read 3 kPa as an upper bound on a linear model.", fontsize=9.4, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_deformation.png", dpi=100); plt.close(fig); log("wrote final_deformation.png")
 
+def e_video():
+    """effective E from the imaged gel motion (primary constraint): port-organoid peak speed 0.125 mm/s (mid of 0.10-0.15), z = 5.5 mm."""
+    setup(); return 3.0e3 * organoid_motion(3e3)[5.5]["vpk"][0] / 0.125 * 1e3 / 1e3
+
 def comparison():
-    setup(); el = ST["el"]; span = np.abs(el.yg) < M.YT - 0.5; a = C.anchors(); tgt_V = a["stored_uL"]
-    L = ["%-34s %9s %9s %9s     %s" % ("quantity (peak-to-peak over the pulse)", "E=1 kPa", "E=3 kPa", "E=10 kPa", "imaging / budget")]
+    setup(); el = ST["el"]; span = np.abs(el.yg) < M.YT - 0.5; a = C.anchors(); tgt_V = a["stored_uL"]; Ev = e_video(); Es = (1e3, 3e3, 10e3, Ev)
     data = {}
-    for E in (1e3, 3e3, 10e3):
-        d, V, _ = dilation_pp(E); om = organoid_motion(E)[5.5]; data[E] = (100 * d["art"][span].mean(), 100 * d["art"][span].max(), 100 * d["ven"][span].mean(), V * 1e9, om["vpk"][0], om["vpk"].max())
-    f = lambda i, fmt: "".join(fmt % data[E][i] + " " * 2 for E in data)
-    rows = [("arterial lumen dilation, mean (%)", 0, "%9.1f", "~1.3 %"), ("arterial lumen dilation, max (%)", 1, "%9.1f", ""), ("venous lumen dilation, mean (%)", 2, "%9.1f", ""),
-            ("volume stored per pulse (µL)", 3, "%9.1f", "%.1f µL needed by the damping" % tgt_V),
-            ("gel speed, port organoid (mm/s)", 4, "%9.2f", "0.10-0.15 mm/s"), ("gel speed, fastest organoid (mm/s)", 5, "%9.2f", "(z = 5.5 mm, x on U-bend axis)")]
-    for n, i, fm, tg in rows: L.append("%-34s %s    %s" % (n, f(i, fm), tg))
-    d3 = data[3e3]; Em = lambda v, t: 3.0 * v / t
-    L += ["", "E that would match each target (linear, from the 3 kPa row):",
-          "  gel speed 0.10-0.15 mm/s (port organoid) : E = %.0f-%.0f kPa" % (Em(d3[4], 0.15), Em(d3[4], 0.10)),
-          "  arterial dilation 1.3 %% (mean / max)     : E = %.0f / %.0f kPa" % (Em(d3[0], 1.3), Em(d3[1], 1.3)),
-          "  stored volume %.1f uL                     : E = %.1f kPa" % (tgt_V, Em(d3[3], tgt_V)),
-          "", "Verdict: no single E matches all three.  Speed wants ~10-16 kPa, dilation ~50+ kPa,",
-          "volume ~3-4 kPa.  The 1.3 % dilation and the 0.1 mm/s speed together imply a much stiffer or",
-          "more constrained gel than 3 kPa (or a lower lumen pressure than anchored); the damping budget",
-          "implies a soft one.  At 3 kPa the stored volume (%.0f uL) is close to the budget (%.0f uL)," % (data[3e3][3], tgt_V), "but it overshoots the imaged dilation by ~%.0fx and the imaged speed by ~%.0fx." % (d3[0] / 1.3, d3[4] / 0.125)]
+    for E in Es:
+        d, V, _ = dilation_pp(E); om = organoid_motion(E)[5.5]; data[E] = (100 * d["art"][span].mean(), 100 * d["art"][span].max(), 100 * d["ven"][span].mean(), V * 1e9, om["vpk"][0], om["vpk"].max(), om["upp"] / om["upp"][0])
+    L = ["%-33s %8s %8s %8s %9s    %s" % ("peak-to-peak over the pulse (all COMPUTED)", "1 kPa", "3 kPa", "10 kPa", "%.1f kPa" % (Ev / 1e3), "target"), 
+         "%-33s %8s %8s %8s %9s" % ("E status", "sens.", "assumed", "sens.", "VIDEO-fit")]
+    rows = [("arterial lumen dilation, mean (%)", 0, "%8.1f", "~1.3 %  (video)"), ("arterial lumen dilation, max (%)", 1, "%8.1f", ""), ("venous lumen dilation, mean (%)", 2, "%8.1f", ""),
+            ("volume stored per pulse (uL)", 3, "%8.1f", "%.1f uL needed by damping (sensor-derived)" % tgt_V),
+            ("gel speed, port organoid (mm/s)", 4, "%8.2f", "0.10-0.15 mm/s (video)"), ("gel speed, fastest organoid (mm/s)", 5, "%8.2f", "")]
+    for n, i, fm, tg in rows: L.append("%-33s %s   %s" % (n, "".join((fm % data[E][i]) + "  " for E in Es), tg))
+    rel = data[Ev][6]; L += ["organoid u_pp relative to the port organoid, computed " + ":".join("%.2f" % r for r in rel) + "   | video: pooled 1:1.17:0.54:0.40, clean rep 1:1.48:0.45:0.24", ""]
+    d3 = data[3e3]; Em = lambda v, t: 3.0 * v / t; dv = data[Ev]
+    L += ["VIDEO-constrained stiffness: gel speed 0.10-0.15 mm/s at the port organoid  ->  E = %.0f-%.0f kPa (use %.1f)." % (Em(d3[4], 0.15), Em(d3[4], 0.10), Ev / 1e3),
+          "Other targets, from the same linear scaling:   imaged dilation 1.3 %% -> E = %.0f kPa (mean) / %.0f kPa (max);   stored volume %.1f uL -> E = %.1f kPa." % (Em(d3[0], 1.3), Em(d3[1], 1.3), tgt_V, Em(d3[3], tgt_V)),
+          "At the video-fit E: dilation %.1f %% vs 1.3 %% imaged (%.1fx over); stored volume %.1f uL vs %.1f uL needed (%.1fx SHORT)." % (dv[0], dv[0] / 1.3, dv[3], tgt_V, tgt_V / dv[3]),
+          "=> Gel compliance at the video-fit stiffness supplies only ~%.0f %% of the damping budget (other compliance, e.g. tubing, is needed: stage C)." % (100 * dv[3] / tgt_V),
+          "=> The two VIDEO numbers (speed, dilation) disagree by ~%.0fx for any E or lumen-pressure scale (both ~ p/E): the anchored lumen pressure" % (Em(d3[0], 1.3) / (Ev / 1e3)),
+          "   profile/geometry makes the lumen too compliant relative to the gel motion, or the dilation was measured over a stiffer/shorter part of the lumen."]
     return "\n".join(L)
 
 # ───────────────────────── time series ─────────────────────────
