@@ -61,7 +61,6 @@ def fig_pressure():
         for c, (name, key, kw, ax_, val) in enumerate(cuts):
             v = S.get_vis(key + "p", W=PW, Hh=PH_, ss=3, **kw); img = C.shade(v, gel, flu, mfp=5.0)
             ax = fig.add_subplot(gs[r, c]); S.panel(ax, img, "%s   [colour scale 0–%g mmHg]" % ("ABCDEF"[3 * r + c] + "  " + name, hi))
-            contours(ax, v, ax_, val, ph, lev, fmt)
             if c == 1:
                 txt2(ax, v, [M.LUM["art"]["x"], 3, M.ZL], "arterial\nlumen", dy=-62)
                 txt2(ax, v, [M.LUM["ven"]["x"], 3, M.ZL], "venous\nlumen", dy=-62)
@@ -69,9 +68,8 @@ def fig_pressure():
         cax = fig.add_axes([0.93, 0.56 - 0.45 * r, 0.011, 0.28])
         cb = fig.colorbar(cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax, extend="max"); cb.set_label("gel pressure above outlet diastolic (mmHg)", fontsize=9.5)
         cb.ax.text(0.5, 1.0 + 0.06, "above %g:\nsaturated" % hi, transform=cb.ax.transAxes, fontsize=8.5, ha="center")
-    fig.legend(handles=[Patch(color=OFF, label="OFF SCALE: perfusate in the channels (up to %.1f mmHg), flat colour; gel above the limit saturates dark blue" % PKP),
-                        plt.Line2D([], [], color="k", lw=0.9, label="iso-pressure lines in the gel (every 0.25 mmHg top row, 0.05 bottom row)")],
-               loc="lower right", bbox_to_anchor=(0.915, 0.0), fontsize=9.5, ncol=2, frameon=False)
+    fig.legend(handles=[Patch(color=OFF, label="OFF SCALE: perfusate in the channels (up to %.1f mmHg), flat colour; gel above the limit saturates dark blue" % PKP)],
+               loc="lower right", bbox_to_anchor=(0.915, 0.0), fontsize=9.5, ncol=1, frameon=False)
     fig.text(0.01, 0.99, "Gel-scaled pressure at peak systole — colour limits set for the gel interior (top 0–2 mmHg, bottom 0–0.5 mmHg)", fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.958, "Same field as final_pressure.png (anchored model: sensor amplitudes + imaging per-organoid gradient; Laplace in the gel, free top surface p = 0), only re-scaled.  "
              "The channels are far above the gel limits and are deliberately blown out.\nGel at the lumen walls is 0–%.1f mmHg, so the dark-blue saturated gel hugs the arterial lumen (top row) and "
