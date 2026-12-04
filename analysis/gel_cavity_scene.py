@@ -149,8 +149,8 @@ def fig_pressure():
         img, vis = render("p", ph, key, W=PW, Hh=PH_, ss=3 if kw.get("gel") != "translucent" else 2, **kw)
         ax = fig.add_subplot(gs[i // 3, i % 3]); panel(ax, img, title)
         if key == "pD":
-            txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "inlet %.2f" % TAP_IN, dx=-75, dy=-22, fontsize=10); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet %.2f" % TAP_OUT, dx=45, dy=42, fontsize=10)
-            txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend %.2f" % TAP_MID, dx=120, dy=-55, fontsize=10)
+            txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "inlet %.2f" % TAP_IN, dx=-125, dy=-40, fontsize=10); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet %.2f" % TAP_OUT, dx=40, dy=62, fontsize=10)
+            txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend %.2f" % TAP_MID, dx=95, dy=75, fontsize=10)
         if key == "pE":
             txt(ax, vis, [M.LUM["art"]["x"], 3, M.ZL], "arterial\nlumen", dy=-62, fontsize=9.5); txt(ax, vis, [M.LUM["ven"]["x"], 3, M.ZL], "venous\nlumen", dy=-62, fontsize=9.5)
             txt(ax, vis, [0, 3, M.ZTOP], "free gel surface, p = 0", dy=16, fontsize=9.5)
@@ -207,12 +207,12 @@ def fig_reynolds():
     panel(ax, img, "A  Reynolds number inside the flow path at peak systole (cut at lumen-axis height, top-down; gel shown uncoloured)")
     lumen_arrows(ax, vis, ph, s_marks(), length=2.6)
     LA, LB = M.seg_bounds["LA"], M.seg_bounds["LB"]
-    lab = [(0, 2.0, -150), (1, 13.0, -105), (2, 33.0, -62), (3, LA + LB / 2, 0), (4, LA + LB + 33, 62), (5, M.S_TOT - 9, 105)]
+    lab = [(0, 1.0, -175), (1, 12.0, -105), (2, 33.0, -62), (3, LA + LB / 2, 0), (4, LA + LB + 33, 62), (5, M.S_TOT - 9, 112)]
     for i, s0, side in lab:
         r = a["rows"][i]; P = path_xyz(np.array(s0))
         t = "%s  Ø%.2f mm\nRe mean %.0f / peak %.0f" % (r["seg"], r["D"], r["Remean"], r["Repeak"])
         if i == 3: txt(ax, vis, P, t, dx=-10, dy=-150, fontsize=9.5)
-        else: txt(ax, vis, P, t, dy=side, fontsize=9.5)
+        else: txt(ax, vis, P, t, dy=side, dx=95 if i in (1, 5) else 0, fontsize=9.5)
     img, vis = render("r", ph, "rB", W=760, Hh=820, ss=3, **V["xcut"]); ax = fig.add_subplot(gs[0, 2])
     panel(ax, img, "B  Lengthwise cut along the arterial lumen")
     cbar(fig, fig.add_axes([0.952, 0.42, 0.010, 0.42]), "r")
@@ -239,13 +239,13 @@ def fig_timeseries():
     V = views(); PW, PH_ = 640, 330
     fig = plt.figure(figsize=(22, 10.4), facecolor="white")
     gs = fig.add_gridspec(4, 6, left=0.045, right=0.985, top=0.905, bottom=0.085, wspace=0.03, hspace=0.16, height_ratios=[0.62, 1, 1, 1])
-    axw = fig.add_subplot(gs[0, 1:5]); pp = np.linspace(0, 1, 400)
+    axw = fig.add_axes([0.2, 0.815, 0.6, 0.095]); pp = np.linspace(0, 1, 400)
     st0 = [C.lumen_state(p, s=np.array([0.0])) for p in pp]
     axw.plot(pp, [TAP_IN * C.waveform(p) for p in pp], color="#08519c", lw=2, label="inlet pulse pressure (mmHg; 9.26 p-p MEASURED)")
     axw.plot(pp, [s["Q"][0] / C.Q_MEAN for s in st0], color="#238b45", lw=2, label="inlet flow / mean (mean, ×5 peak MEASURED; shape ASSUMED)")
     axw.axhline(0, color="k", lw=0.5)
     for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, 10.6, "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
-    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 12.5); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=9, loc="upper right"); axw.grid(alpha=0.25)
+    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 12.5); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=9, loc="center right"); axw.grid(alpha=0.25)
     names = {"p": "PRESSURE", "f": "FLOW SPEED (log)", "r": "REYNOLDS"}
     for r, q in enumerate("pfr"):
         for c, ph in enumerate(PHASES):
