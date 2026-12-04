@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """final_coupled_outlet.png from the pickles written by gel_cavity_outlet.py.   python outlet_figure.py OUT"""
-import os, sys, pickle, glob, numpy as np
+import os, sys, pickle, glob, textwrap, numpy as np
+os.environ["GEL_ANCHOR"] = "sensors3"      # these pickles are the earlier (input-waveform) outlet fits: reproduce them with the old pressure model; no re-anchored solution needed
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 from scipy.integrate import quad
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -16,8 +17,8 @@ for m in (L.gel_seg & L.art_seg, L.gel_seg & ~L.art_seg):
 for r, col, lab in ((base, "#6a51a3", "lumped R_out + C_x (previous fit, cost %.2f)" % base["cost"]), (tubeonly, "#e6550d", "soft-tube outlet only, L free = %.2f m (cost %.2f)" % (tubeonly["d"]["Ltube"], tubeonly["cost"])),
                     (tc, "#238b45", "soft tube outlet 1.0 m + inlet tube shunt C_in = %.1f uL/mmHg (cost %.2f)" % (tc["d"]["Cin"], tc["cost"]))):
     ax.plot(s, (r["p"].max(0) - r["p"].min(0)) / MMHG, color=col, lw=2, label=lab)
-for k, x, mk in (("input", 0, "v"), ("midpoint", LA + LB / 2, "o"), ("output", M.S_TOT - 0.5, "s")): ax.plot([x], [np.ptp(SENS[k + "_mean"])], mk, color="k", ms=9, mfc="white" if k == "input" else "k")
-ax.set_xlabel("path length s (mm)"); ax.set_ylabel("pulse p-p (mmHg)"); ax.set_ylim(0, 6); ax.legend(fontsize=7.5, loc="upper right"); ax.grid(alpha=0.3); ax.set_title("A  Pulse amplitude along the path (black = sensors; input unreliable)", loc="left", fontsize=10.5)
+for k, x, mk in (("input", 0, "v"), ("midpoint", LA + LB / 2, "o"), ("output", M.S_TOT - 0.5, "s")): ax.plot([x], [np.ptp(SENS[k + "_mean"])], mk, color="0.65" if k == "input" else "k", ms=9, mfc="white" if k == "input" else "k")
+ax.set_xlabel("path length s (mm)"); ax.set_ylabel("pulse p-p (mmHg)"); ax.set_ylim(0, 6); ax.legend(fontsize=7.5, loc="upper right"); ax.grid(alpha=0.3); ax.set_title("A  Pulse amplitude along path (black: anchors; grey: input, not used)", loc="left", fontsize=10.5)
 ax = fig.add_subplot(gs[0, 1]); Ls = [0.1, 0.3, 0.6, 1.0, 1.5, 2.5, 4.0]; c = [ld("profC_%g" % l)["cost"] for l in Ls]
 ax.plot(Ls, c, "o-", color="#238b45", label="tube + inlet shunt C_in (E, D_art, D_ven, C_in free)"); ax.axhline(base["cost"], color="#6a51a3", ls="--", label="lumped fit (R_out, C_x free)")
 ax.plot([tubeonly["d"]["Ltube"]], [tubeonly["cost"]], "s", color="#e6550d", label="tube only (no C_in), L free"); qq = [(0.33, "qs_0.33"), (0.67, "qs_0.67"), (1.67, "qs_1.67"), (3.33, "qs_3.33")]
@@ -51,14 +52,16 @@ txt = ["Key results (details: dilation_and_pressure_notes.md)", "",
        "  (7-12 uL/mmHg per m for wall 1.0-0.8 mm, E 1.5-1 MPa).  Bubbles: 0.01-0.2 uL/mmHg: no.",
        "Outlet tube alone (no C_in): fit worse (cost %.2f), L -> %.2f m." % (tubeonly["cost"], tubeonly["d"]["Ltube"]),
        "Outlet length itself is NOT constrained (cost flat for 0.6-2.5 m).",
-       "Data prefer E ~ 1.4-1.7 kPa, D_ven 0.6-1.0 mm (narrowed), D_art 0.8-1.8 mm, input p-p 2-2.5 mmHg.",
+       "(Earlier fit: input at weight 0.2; the re-anchored fits are in final_reanchor_scenarios.png.)", "Data prefer E ~ 1.4-1.7 kPa, D_ven 0.6-1.0 mm (narrowed), D_art 0.8-1.8 mm, input p-p 2-2.5 mmHg.",
        "Flow amplitude: tube-only fits prefer <= 0.7x the assumed pulse flow (needs long tube).", "",
        "Mean drop 4.0 mmHg: as-designed 0.11 (viscous) + 0.01 (minor) at 0.06 mL/s;",
        "  would need Q = 0.9 mL/s, or a 0.27-0.57 mm equivalent restriction,",
        "  or ~7-15 bubble-Jamin thresholds (0.3-0.6 mmHg each), or +5.4 cmH2O offset.",
        "Full siphon (>= 7 mmHg) contradicts +1.08 mmHg at the tap unless a",
        "  throttled end (~0.3 mm), 11+ cmH2O sensor offset, or air in the return."]
-ax.text(0.0, 1.0, "\n".join(txt), va="top", fontsize=7.4, family="DejaVu Sans Mono", linespacing=1.4)
+# wrap every line to the axes width (the box was clipped on the right): ~84 monospace characters fit at 7 pt in this panel
+wrapped = "\n".join("\n".join(textwrap.wrap(l, 84, subsequent_indent="    ")) if l.strip() else "" for l in txt)
+ax.text(0.0, 1.0, wrapped, va="top", fontsize=7.0, family="DejaVu Sans Mono", linespacing=1.35, clip_on=False)
 fig.text(0.01, 0.985, "Coupled model with a soft-silicone return/inlet line, free gel-lumen diameters and flow amplitude", fontsize=15, weight="bold", va="top")
 fig.text(0.01, 0.945, "PREDICTED: STL bores, gel compliance (3D FE, E in kPa), tube law (Lame + Womersley transmission line).  ASSUMED: tube ID 4 mm, wall 1 mm, E_sil 1.5 MPa, loss tan 0.05, luer-barb end 0.14 mmHg s/mL (estimate), pump waveform.\n"
          "FITTED: E, D_art, D_ven (0.4-1.8 mm), inlet shunt C_in, tube length.  Fits are multi-start local searches; parameter ranges in the notes come from the spread across the L profile, not from a formal CI.", fontsize=9, va="top", color="0.25", linespacing=1.4)

@@ -4,6 +4,17 @@ Code: `analysis/video_pressure_inversion.py` (`run`, `lid`). Figure: `final_vide
 Labels: **[V]** video-constrained, **[S]** sensor-estimated, **[A]** assumed, **[C]** computed (elastic basis).
 Elastic basis: finest finished level is **uniform h = 0.3 mm** (nu 0.499, 12 load cases). h0.4 was also used as an alternative. h0.2 and the graded levels are not finished. The rigid-top bound was solved by me at h0.4.
 
+## 0. UPDATE: organoid depth corrected (user), conclusions below revised
+The organoids sit about 1.5 mm below the gel surface: **z = 12.33 - 1.5 = 10.8 mm (+-0.5 mm)**, above the rib lattice (top z = 9), not at lumen height 5.5 mm. The gel-top level itself is uncertain (12.3-14.6 mm depending on what "70 % fill" refers to; depth is taken relative to the surface). Lateral position: midway between the lumens, **+-0.25 mm** (+-0.5 mm shown as a bound). Sections 1-6 below were written for z = 5.5 mm and are superseded by this section where they differ. Code: `video_pressure_inversion.py` (env `ORG_DEPTH=lumen` restores the old depth; new observable modes `inplane` (default, strictly top-down), `norm3`, `tilt<deg><x|y>`).
+
+Observable: the video registers only the image-plane projection. Base case top-down in-plane (x, y); bounds: full 3D magnitude, 20 and 40 degree tilts. Near the free surface most of the motion is vertical heave, so the view matters (variance share of log D1: view geometry 64 %, kappa 27 %, depth 7 %, lateral 3 %).
+
+Results (mmHg per kPa, p-p, median (68 %), 400 MC scenarios, 281 accepted): port-end differential D1 **1.19 (0.61-1.92)** (z = 5.5: 0.80); arterial port end 1.29 (0.63-2.19); U-bend end (common mode) 0.14 (0.03-0.54); venous port end 0.00 (0-0.27). At E = 3 kPa: D1 = 3.6 (1.8-5.8) mmHg. Central case (pooled, 0.125 mm/s, kappa 0.135 s, top-down): D1 1.64, chi2 2.4. By view (D1 central): top-down 1.64, 3D 0.48, tilt 20 deg about x / y 4.0 / 1.0, 40 deg 1.4 / 0.75. Lateral +-0.25 mm changes D1 by < 3 %, depth +-0.5 mm by -11 / +5 %.
+
+E required (median, 68 %): input - output (9.76 mmHg) **8.2 kPa (5.1-15.9)**; input p-p (10.4) 8.1 (4.7-16.6); midpoint p-p 2.14 = U-bend end 15 kPa (3.9-62); midpoint - output (1.41) >= 4 kPa, upper end open; output 0.74 = venous port end >= 2.7 kPa, upper end open.
+
+**Earlier conclusion (video agrees with midpoint/output, input overstated about 4 x): weakens, does not reverse.** At E = 3 kPa the video differential is about 2.7 x below input - output (68 %: 1.7-5.4 x), and the input is consistent with the video if E >= 5 kPa. The video no longer supports the midpoint/output pair by itself (U-bend and venous pressures implied 0.4 and ~0 mmHg at 3 kPa, against 2.1 and 0.74). What it supports is the differential, a few mmHg at E ~ 3 kPa. The video does not discriminate "input right, E ~ 8 kPa" from "midpoint/output right, E ~ 3 kPa". The coupled fit (reanchor_summary.md) reproduces the video port speed (0.125 mm/s top-down) with E = 3 kPa, midpoint and output sensors, and a 3.1 mmHg pulse at the gel inlet.
+
 ## 1. What the video actually provides (less than the task assumed)
 - **[V]** The only absolute number is the peak gel speed at the port organoid, 0.10-0.15 mm/s (`gel_cavity_core.V_TISSUE_IMG`). Its derivation (pixel calibration, direction, band-limiting) is not reproducible from the repo.
 - **[V]** The relative profile across the 4 organoids comes from the pickles in `scratchpad/dp/rep{1,2,3}_dp.pkl`:

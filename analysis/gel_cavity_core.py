@@ -66,6 +66,20 @@ V_TISSUE_IMG = (0.10, 0.15)      # mm/s, imaged peak gel (solid) velocity
 H = float(os.environ.get("GEL_H", 0.25))   # gel/solid voxel (mm) of the Laplace/pressure model; env GEL_H or gelscale --grid to refine
 HF = 0.125                       # perfusate voxel (mm)
 RL = D_GEL_LUMEN / 2
+# ---- pressure-anchoring mode -----------------------------------------------------------------------------------------
+#   "reanchor" (default): the lumen pressure p(s,t) is the coupled 1D-Womersley/gel-compliance solution that is fitted to the VIDEO motion
+#                         (primary) + the MIDPOINT and OUTPUT sensors; the INPUT sensor is NOT used.  Read from reanchor_solution.npz
+#                         (written by gel_cavity_reanchor.py export; path: env GEL_REANCHOR_FILE, else <out dir>/reanchor_solution.npz).
+#                         Static levels: sensor means (midpoint, output) on the venous side, midpoint mean + computed viscous drop on the
+#                         arterial side (computed, not measured).  Gel top boundary = media head P_TOP (same gauge as the sensors).
+#                         The pulse waveform shape used wherever a shape is needed is the measured MIDPOINT beat (env GEL_WAVE).
+#   "sensors3"          : the earlier model pinned to all three taps (input 10.4 / midpoint / output p-p) with the video-shaped gradient decay,
+#                         top boundary p = 0, input waveform.     GEL_ANCHOR=sensors3 python ...
+ANCHOR = os.environ.get("GEL_ANCHOR", "reanchor")
+WAVE = os.environ.get("GEL_WAVE", "midpoint" if ANCHOR == "reanchor" else "input")
+P_TOP = float(os.environ.get("GEL_PTOP", 0.26)) if ANCHOR == "reanchor" else 0.0      # mmHg gauge: a few mm of media above the gel (0.15-0.37)
+CACHE_DIR = None
+KNOTS_ = np.array([0.0, 0.15, 0.38, 0.62, 0.85, 1.0])      # lumen-pressure knots along the gel span (same as gel_cavity_elastic.KNOTS)
 T0 = time.time()
 def log(*a): print("[%6.1fs]" % (time.time() - T0), *a, flush=True)
 
@@ -73,9 +87,9 @@ def log(*a): print("[%6.1fs]" % (time.time() - T0), *a, flush=True)
 _WNH = 8                                          # harmonics kept (4 f0 low-pass in the data analysis; 8 f0 here)
 def _smooth_unit(x):
     c = np.fft.rfft(x); c[_WNH + 1:] = 0; y = np.fft.irfft(c, len(x)); return (y - y.min()) / (y.max() - y.min())
-_WIN = _smooth_unit(SENS["input_mean"]); _WX = np.arange(len(_WIN)) / len(_WIN)
+_WIN = _smooth_unit(SENS[WAVE + "_mean"]); _WX = np.arange(len(_WIN)) / len(_WIN)
 def waveform(ph):
-    """MEASURED input pressure pulse (beat-averaged, min-aligned), harmonic-smoothed, normalised 0..1 (phase 0 = minimum)."""
+    """MEASURED pressure pulse of the sensor named by WAVE (midpoint by default; input in the old mode), beat-averaged, harmonic-smoothed, normalised 0..1."""
     ph = np.asarray(ph, float) % 1.0
     return np.interp(ph, np.r_[_WX, 1.0], np.r_[_WIN, _WIN[0]])
 _pp = np.linspace(0, 1, 2000, endpoint=False)
@@ -275,6 +289,7 @@ def shape_fun(amps):
 # ───────────────────────── path quantities at phase ─────────────────────────
 def lumen_state(ph, s=None, elastic=True):
     """dict of path quantities at phase ph (scalar) on s-grid: p [mmHg], Q [m3/s], D [mm], U [m/s], Re."""
+    if ANCHOR == "reanchor": return _lumen_state_re(ph, s, elastic)
     w = float(waveform(ph)); s_ = M.s
     p = M.s_A * w + M.s_v0 + M.s_B + (w - W_MEAN) * M.s_v1
     Q = Q_MEAN + M.g_amp * M.s_r * (w - W_MEAN)
@@ -284,6 +299,47 @@ def lumen_state(ph, s=None, elastic=True):
     out = dict(p=p, Q=Q, D=D, U=U, Re=Re, w=w)
     if s is not None: out = {k: (np.interp(s, s_, v) if k != "w" else v) for k, v in out.items()}
     return out
+
+# ───────────────────────── re-anchored (coupled-model) lumen pressure ─────────────────────────
+def _re_t(arr, ph):
+    K = arr.shape[0]; x = (ph % 1.0) * K; i = int(np.floor(x)) % K; f = x - np.floor(x); return (1 - f) * arr[i] + f * arr[(i + 1) % K]
+
+def QM(): return float(M.RE["Qm"]) if ANCHOR == "reanchor" and getattr(M, "RE", None) else Q_MEAN
+
+def _lumen_state_re(ph, s=None, elastic=True):
+    R = M.RE
+    p = np.interp(M.s, R["s"], _re_t(R["p"], ph)); Q = np.interp(M.s, R["s"], _re_t(R["q"], ph)); dil = np.interp(M.s, R["s"], _re_t(R["dil"], ph))
+    D = M.s_Dh * (1 + (dil if elastic else 0) * M.s_gel)
+    U = Q / (np.pi * (D * 1e-3) ** 2 / 4); Re = RHO * np.abs(U) * D * 1e-3 / MU
+    out = dict(p=p, Q=Q, D=D, U=U, Re=Re, w=float(waveform(ph)))
+    if s is not None: out = {k: (np.interp(s, M.s, v) if k != "w" else v) for k, v in out.items()}
+    return out
+
+def _load_reanchor():
+    path = os.environ.get("GEL_REANCHOR_FILE") or os.path.join(CACHE_DIR or ".", "reanchor_solution.npz")
+    if not os.path.exists(path): raise FileNotFoundError("re-anchored solution %s not found: run gel_cavity_reanchor.py export, or set GEL_ANCHOR=sensors3" % path)
+    z = np.load(path, allow_pickle=True); R = {k: z[k] for k in z.files}
+    R["meta"] = R["meta"].item(); R["Qm"] = float(R["meta"]["Qm"]); M.RE = R
+    ks = {"art": M.YTIP_A - (-M.YT + KNOTS_ * 2 * M.YT), "ven": M.seg_bounds["LA"] + M.seg_bounds["LB"] + ((-M.YT + KNOTS_ * 2 * M.YT) - M.YC)}
+    M.KNOT_S = ks
+    # per-knot pressure time series [K, 6] mmHg gauge
+    M.KP = {l: np.stack([np.interp(ks[l], R["s"], R["p"][k]) for k in range(R["p"].shape[0])]) for l in ks}
+    M.s_Dh = np.interp(M.s, R["s"], R["D"])
+    ptp = lambda a: a.max(0) - a.min(0)
+    M.s_A = np.interp(M.s, R["s"], ptp(R["p"])); M.s_B = np.interp(M.s, R["s"], R["p"].mean(0)); M.s_v0 = np.interp(M.s, R["s"], R["visc"]); M.s_v1 = np.zeros_like(M.s)
+    qp = ptp(R["q"]); M.s_r = np.interp(M.s, R["s"], qp) / max(qp[0], 1e-30)
+    log("re-anchored lumen pressure loaded: %s | E %.2f kPa | mean flow %.3f mL/s | inlet-port pulse p-p %.2f mmHg" % (R["meta"]["name"], R["meta"]["E"] / 1e3, R["Qm"] * 1e6, ptp(R["p"])[0]))
+
+def _solve_reanchor():
+    _load_reanchor(); L = _laplace_system()
+    f = np.clip((L["yd"] + M.YT) / (2 * M.YT), 0, 1); PH, GR = [], []
+    for lum in ("art", "ven"):
+        m = L["isart"] if lum == "art" else ~L["isart"]
+        for j in range(len(KNOTS_)):
+            F, g = laplace_field(np.interp(f, KNOTS_, np.eye(len(KNOTS_))[j]) * m); PH.append(F); GR.append(g)
+    M.PHI = np.stack(PH); M.GRAD = np.stack(GR)
+    ph = float(PH_PEAK); pg = np.tensordot(gel_coeffs(ph), M.PHI, 1)
+    wf = wall_flux(pg); M.seep_flux = {"art": float(wf["art"].sum()), "ven": float(wf["ven"].sum())}
 
 # ───────────────────────── gel solves ─────────────────────────
 def _laplace_system():
@@ -350,6 +406,7 @@ def wall_flux(pg):
     return out
 
 def _solve():
+    if ANCHOR == "reanchor": return _solve_reanchor()
     L = _laplace_system(); sd = L["sd"]
     M.PHI = []; M.GRAD = []
     for name, tab in (("A", M.s_A), ("v0", M.s_v0 + M.s_B), ("v1", M.s_v1)):
@@ -360,6 +417,9 @@ def _solve():
 
 
 def gel_coeffs(ph):
+    """coefficients of the stored Laplace basis fields at phase ph.  old mode: [w, 1, w - W_MEAN]; re-anchored: lumen-knot pressures (art 6, ven 6)
+    MINUS the media-head top level P_TOP (the field is solved with the top at 0; gel_pressure_at adds P_TOP back)."""
+    if ANCHOR == "reanchor": return np.concatenate([_re_t(M.KP[l], ph) - P_TOP for l in ("art", "ven")]).astype(np.float32)
     w = float(waveform(ph)); return np.array([w, 1.0, w - W_MEAN], np.float32)
 
 def world2idx(p):
@@ -367,7 +427,7 @@ def world2idx(p):
 
 def gel_pressure_at(P, ph):
     c = gel_coeffs(ph); F = np.tensordot(c, M.PHI, 1)
-    return ndi.map_coordinates(F, world2idx(P), order=1, mode="nearest")
+    return ndi.map_coordinates(F, world2idx(P), order=1, mode="nearest") + P_TOP
 
 def gel_seepage_at(P, ph, vector=False):
     """Darcy flux q = -(k/mu) grad p at points P.  Returns |q| in mm/s (or the vector)."""
@@ -379,6 +439,7 @@ def gel_seepage_at(P, ph, vector=False):
 
 # ───────────────────────── build / cache ─────────────────────────
 def build(cache_dir=None):
+    global CACHE_DIR; CACHE_DIR = cache_dir
     key = "gel_cavity_cache_v3.npz" if H == 0.25 else "gel_cavity_cache_v3_H%03d.npz" % round(H * 1000)
     path = os.path.join(cache_dir, key) if cache_dir else None
     _measure()
@@ -394,7 +455,7 @@ def build(cache_dir=None):
         _voxelise(); _fluid(); _path_tables(); _solve()
         if path:
             np.savez_compressed(path, **{k: getattr(M, k) for k in
-                                ("xg", "yg", "zg", "SOL", "GEL", "DIR", "xf", "yf", "zf", "FLU", "XC", "RB", "D_UB", "YC", "YTIP_A", "YTIP_V", "PHI", "GRAD")},
+                                ("xg", "yg", "zg", "SOL", "GEL", "DIR", "xf", "yf", "zf", "FLU", "XC", "RB", "D_UB", "YC", "YTIP_A", "YTIP_V")},
                                 Dy=np.array(M.Dy, dtype=object), seep_flux=np.array(M.seep_flux, dtype=object))
             log("saved cache", path)
     M.GELF = M.GEL.astype(np.float32)
@@ -687,7 +748,7 @@ def anchors():
     rows = []
     ph = np.linspace(0, 1, 200, endpoint=False); allst = [lumen_state(p) for p in ph]
     for name, m in segs:
-        D = M.s_D[m].mean(); Um = Q_MEAN / (np.pi * (D * 1e-3) ** 2 / 4)
+        D = (M.s_Dh if ANCHOR == "reanchor" else M.s_D)[m].mean(); Um = QM() / (np.pi * (D * 1e-3) ** 2 / 4)
         Upk = max(np.abs(s["U"][m]).max() for s in allst); Repk = max(s["Re"][m].max() for s in allst)
         Remean = RHO * Um * D * 1e-3 / MU
         rows.append(dict(seg=name, D=D, A_in=M.s_A[m][0], A_out=M.s_A[m][-1], Umean=Um * 100, Upeak=Upk * 100, Remean=Remean, Repeak=Repk))
@@ -696,9 +757,10 @@ def anchors():
     mg = M.s_gel & M.s_art; i0, i1 = np.where(mg)[0][[0, -1]]
     out["visc_mean_gel_art"] = float(M.s_v0[i0] - M.s_v0[i1]); out["visc_peak_gel_art"] = float(out["visc_mean_gel_art"] + (1 - W_MEAN) * (M.s_v1[i0] - M.s_v1[i1]))
     out["w_mean"] = W_MEAN
-    out["model_mean_art_ven"] = float((TAP_IN - TAP_OUT) * W_MEAN + M.s_v0[0])
+    out["model_mean_art_ven"] = float((TAP_IN - TAP_OUT) * W_MEAN + M.s_v0[0]) if ANCHOR != "reanchor" else float(M.s_B[np.where(M.s_gel & M.s_art)[0][0]] - M.s_B[-1])
     # volume stored per pulse in the arterial gel span if ALL the flow damping is gel-lumen compliance
     dQ = M.g_amp * (M.s_r[i0] - M.s_r[i1]) * (waveform(ph) - W_MEAN)
+    if ANCHOR == "reanchor": dQ = np.array([lumen_state(p_, s=np.array([M.s[i0], M.s[i1]]))["Q"] @ np.array([1.0, -1.0]) for p_ in ph])
     vol = float(np.clip(dQ, 0, None).sum() / len(ph) / F0_PULSE)
     Lg = 2 * M.YT * 1e-3; V0 = np.pi * (RL * 1e-3) ** 2 * Lg
     out["stored_uL"] = vol * 1e9; out["lumen_uL"] = V0 * 1e9; out["implied_dilation"] = float(np.sqrt(1 + vol / V0) - 1)
@@ -713,6 +775,15 @@ def anchors():
     between = (np.abs(Pg[:, 0] - M.XC) < 1.5) & (np.abs(Pg[:, 1]) < M.YT) & (np.abs(Pg[:, 2] - M.ZL) < 1.0)
     out["seep_between"] = float(np.median(q[between]))
     out["seep_flux_art"] = M.seep_flux["art"]; out["seep_ratio"] = M.seep_flux["art"] / (Q_MEAN * PEAK_FACTOR)
+    if ANCHOR == "reanchor":
+        qpk = max(np.abs(lumen_state(p_, s=np.array([0.0]))["Q"][0]) for p_ in ph[::10]); out["seep_ratio"] = M.seep_flux["art"] / qpk
+        fl = []; pv = []; pa_ = []
+        for p_ in np.arange(12) / 12.0:
+            wf = wall_flux(np.tensordot(gel_coeffs(p_), M.PHI, 1)); fl.append((wf["art"].sum() * 1e12, wf["ven"].sum() * 1e12))
+            lv = lumen_state(p_)["p"]; pv.append(float(lv[M.s_gel & ~M.s_art].min()) - P_TOP); pa_.append(float(lv[M.s_gel & M.s_art].min()) - P_TOP)
+        fl = np.array(fl); out["wall_flux_nLs"] = dict(art_min=float(fl[:, 0].min()), art_max=float(fl[:, 0].max()), ven_min=float(fl[:, 1].min()), ven_max=float(fl[:, 1].max()), ven_mean=float(fl[:, 1].mean()), art_mean=float(fl[:, 0].mean()))
+        out["ven_lumen_minus_head_min"] = float(min(pv)); out["art_lumen_minus_head_min"] = float(min(pa_)); out["media_drawn_into_ven"] = bool(fl[:, 1].min() < 0)
+        out["p_top"] = P_TOP
     out["dP_org"] = [(f, float((TAP_IN - TAP_OUT) * M.d_fun(f)), float((TAP_IN - TAP_OUT) * M.d_fun_rep2(f))) for f in S_ORG]
     out["inertance_mmHg"] = float(RHO * (LA * 1e-3) / (np.pi * (1.25e-3) ** 2) * M.g_amp * np.abs(np.gradient(waveform(ph), 1 / len(ph) / F0_PULSE)).max() / MMHG)
     return out

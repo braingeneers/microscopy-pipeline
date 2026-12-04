@@ -15,7 +15,7 @@ Only |u| (the speed magnitude) is known: direction/sign is not stored in the vid
 Outputs: SCRATCH/final_video_pressure.png, SCRATCH/video_pressure_results.json (notes written by hand from these).
 """
 from __future__ import annotations
-import os, sys, json, pickle, argparse, itertools
+import os, sys, json, pickle, argparse, itertools, re
 os.environ.setdefault("OMP_NUM_THREADS", "2"); os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 import numpy as np
 import pandas as pd
@@ -73,9 +73,14 @@ class Basis:
             out = out + w[:, None] * F[..., i0[0] + d[0], i0[1] + d[1], i0[2] + d[2], :]
         return out
 
-def organoid_points(dz=0.0, dx=0.0, dy=0.0):
+ZMODE = os.environ.get("ORG_DEPTH", "surface")      # "surface": organoids 1.5 mm below the gel top (user, corrected); "lumen": old assumption z = lumen axis
+DEPTH_BELOW_TOP = 1.5
+def z_org():
+    g = geom(); return g["ZTOP"] - DEPTH_BELOW_TOP if ZMODE == "surface" else g["ZL"]
+
+def organoid_points(dz=0.0, dx=0.0, dy=0.0, z=None):
     g = geom(); yo = -g["YT"] + S_ORG * 2 * g["YT"] + dy
-    return np.stack([np.full(4, g["XC"] + dx), yo, np.full(4, g["ZL"] + dz)], 1)
+    return np.stack([np.full(4, g["XC"] + dx), yo, np.full(4, (z_org() if z is None else z) + dz)], 1)
 
 UNIT = 3.0 * MMHG * 1e6          # (m/Pa at 3 kPa) -> um per (mmHg/kPa): u = u_ref * (p/E) * 3 kPa -> p/E = 1 mmHg/kPa
 
@@ -96,17 +101,25 @@ def design(U, gname, tied, lid=None):
     cols = [Ua0 + Uv0, Ua1, Uv1] if tied else [Ua0, Ua1, Uv0, Uv1]
     return np.stack(cols, -1)
 
+def proj_matrix(mode):
+    """image-plane projection of the 3D displacement: 'inplane' = strictly top-down (x,y only); 'norm3' = full 3D magnitude (upper bound);
+    'tilt<deg><x|y>' = camera tilted by <deg> from vertical about the x or y axis (view direction d; component along d is invisible)."""
+    if mode == "norm3": return np.eye(3)
+    if mode == "inplane": return np.diag([1.0, 1.0, 0.0])
+    m = re.match(r"tilt(\d+)([xy])", mode); a = np.radians(float(m.group(1))); d = np.array([np.sin(a), 0, np.cos(a)]) if m.group(2) == "x" else np.array([0, np.sin(a), np.cos(a)])
+    return np.eye(3) - np.outer(d, d)
+
 def observable(u, mode):
-    return np.linalg.norm(u if mode == "norm3" else u[:, :2], axis=1)
+    return np.linalg.norm(u @ proj_matrix(mode).T, axis=1)
 
 # ───────────────────────── fit ─────────────────────────
 def theta_from_t(t, tied):
     c = np.cumsum(t)
     if tied: pv, pu, pa = c; return np.array([pu, pa, pv])                      # (pu, pa, pv)
     v1, v0, a0, a1 = c; return np.array([a0, a1, v0, v1])
-_starts = {True: [np.array(s, float) for s in itertools.product((0.3, 3, 10), (0.3, 4, 15), (0.3, 4, 15))],
-           False: [np.array(s, float) for s in itertools.product((0.3, 3), (0.3, 5), (0.3, 5), (0.3, 5, 20))]}
-def fit(Bm, obs, mode="norm3", tied=True, sig=None):
+_starts = {True: [np.array(s, float) for s in itertools.product((0.03, 0.3, 3, 10), (0.03, 0.3, 4, 15), (0.03, 0.3, 4, 15))],
+           False: [np.array(s, float) for s in itertools.product((0.03, 0.3, 3), (0.03, 0.3, 5), (0.03, 0.3, 5), (0.03, 0.3, 5, 20))]}
+def fit(Bm, obs, mode="inplane", tied=True, sig=None):
     """min sum ((|B theta|_i / obs_i - 1)/sig)^2 with ordering constraint by non-negative increments.  Returns theta (mmHg/kPa), chi2, pred."""
     sig = np.full(4, 0.15) if sig is None else sig
     def res(t):
@@ -152,7 +165,7 @@ def sensor_pairs():
                 in_out_h1=float(np.abs(np.fft.rfft(a - o)[1]) * 4 / len(a)), in_mid_h1=float(np.abs(np.fft.rfft(a - m)[1]) * 4 / len(a)), mid_out_h1=float(np.abs(np.fft.rfft(m - o)[1]) * 4 / len(a)))
 
 # ───────────────────────── sensitivity / MC ─────────────────────────
-def scenario_fit(bases, level="h040", prof="pooled", vpk=0.125, kappa=None, dz=0.0, dx=0.0, gname="linear", mode="norm3", tied=True, lid=False, sig=None, cache=None):
+def scenario_fit(bases, level="h040", prof="pooled", vpk=0.125, kappa=None, dz=0.0, dx=0.0, gname="linear", mode="inplane", tied=True, lid=False, sig=None, cache=None):
     B = bases[level]; P = organoid_points(dz, dx)
     if lid: Bm = design(None, gname, tied, lid=bases["lid"](P))
     else:
@@ -179,7 +192,7 @@ def run(args):
     # validate against the stored hires metrics: uniform 1 mmHg on both lumens, E = 3 kPa, z = 5.5
     chk = {}
     for lv, B in bases.items():
-        P = organoid_points(); U = unit_fields(B, P)
+        P = organoid_points(z=5.5); U = unit_fields(B, P)
         both = sum(np.tensordot(np.ones(6), U[l], 1) for l in ("art", "ven")) / 3.0          # um/mmHg at E=3
         chk[lv] = np.linalg.norm(both, axis=1).round(3).tolist()
     ref = json.load(open(SCR + "/hires/metrics_h040.json"))["organoid_u_um_per_mmHg_z5.5"]; print("validation |u| (um/mmHg, both lumens, E=3):", chk, "stored h0.4:", np.round(ref, 3).tolist())
@@ -189,29 +202,30 @@ def run(args):
     kc = float(np.mean([kap["sensor_midpoint"], kap["sensor_output"]]))      # central: pressure-waveform shape of the two coherent sensors
     sp = sensor_pairs(); print("sensor pairs:", {k: round(v, 3) for k, v in sp.items()})
     cache = {}
-    base = dict(level=finest, prof="pooled", vpk=0.125, kappa=kc, dz=0.0, dx=0.0, gname="linear", mode="norm3", tied=True)
+    base = dict(level=finest, prof="pooled", vpk=0.125, kappa=kc, dz=0.0, dx=0.0, gname="linear", mode="inplane", tied=True)
     R0 = scenario_fit(bases, cache=cache, **base)
     R0u = scenario_fit(bases, cache=cache, **dict(base, tied=False))
     print("BASE tied  :", {k: round(float(v), 3) for k, v in R0.items() if k not in ("pred", "obs", "th")}, "obs", R0["obs"].round(1), "pred", R0["pred"].round(1))
     print("BASE untied:", {k: round(float(v), 3) for k, v in R0u.items() if k not in ("pred", "obs", "th")}, "pred", R0u["pred"].round(1))
     # --- linearised information (which combinations are determined) at the tied base solution
-    Bm = design(cache[(finest, 0.0, 0.0)], "linear", True); th = R0["th"]; u = Bm @ th; uh = u / np.linalg.norm(u, axis=1)[:, None]
-    J = np.einsum("ic,icp->ip", uh, Bm) / observable(u, "norm3")[:, None] / 0.15
+    Pm = proj_matrix(base["mode"]); Bm = np.einsum("ab,ibp->iap", Pm, design(cache[(finest, 0.0, 0.0)], "linear", True)); th = R0["th"]; u = Bm @ th; uh = u / np.linalg.norm(u, axis=1)[:, None]
+    J = np.einsum("ic,icp->ip", uh, Bm) / np.linalg.norm(u, axis=1)[:, None] / 0.15
     Uc, sv, Vt = np.linalg.svd(J, full_matrices=False); print("SVD of relative-sensitivity matrix (tied; params pu, pa, pv): sv", sv.round(2)); print(Vt.round(2))
     cov = np.linalg.inv(J.T @ J)
     comb = {"D1=pa-pv": [0, 1, -1], "C1=(pa+pv)/2": [0, .5, .5], "pu": [1, 0, 0], "pa-pu": [-1, 1, 0], "pu-pv": [1, 0, -1]}
     formal = {k: float(np.sqrt(np.array(c) @ cov @ np.array(c))) for k, c in comb.items()}; print("formal 1-sigma at 15%/organoid (unconstrained, mmHg/kPa):", {k: round(v, 2) for k, v in formal.items()})
     # untied: info matrix
-    Bu = design(cache[(finest, 0.0, 0.0)], "linear", False); thu = R0u["th"]; uu = Bu @ thu; uhu = uu / np.linalg.norm(uu, axis=1)[:, None]
+    Bu = np.einsum("ab,ibp->iap", Pm, design(cache[(finest, 0.0, 0.0)], "linear", False)); thu = R0u["th"]; uu = Bu @ thu; uhu = uu / np.linalg.norm(uu, axis=1)[:, None]
     Ju = np.einsum("ic,icp->ip", uhu, Bu) / np.linalg.norm(uu, axis=1)[:, None] / 0.15; svu = np.linalg.svd(Ju, compute_uv=False); print("untied sv", svu.round(3))
     # --- one-at-a-time sensitivity (tornado) on the tied linear model, metric = D1 (port-end differential), mmHg per kPa
     one = {"central": {}}
     for lv in bases:
         if lv not in ("lid",) and lv != finest: one["grid " + lv] = dict(level=lv)
-    one.update({"depth -1 mm": dict(dz=-1.0), "depth +1 mm": dict(dz=+1.0), "lateral -0.5 mm (toward art)": dict(dx=-0.5), "lateral +0.5 mm (toward ven)": dict(dx=+0.5),
+    one.update({"depth -0.5 mm (deeper)": dict(dz=-0.5), "depth +0.5 mm (shallower)": dict(dz=+0.5), "depth -1.5 mm": dict(dz=-1.5), "lateral -0.25 mm (toward art)": dict(dx=-0.25), "lateral +0.25 mm (toward ven)": dict(dx=+0.25),
+                "lateral -0.5 mm": dict(dx=-0.5), "lateral +0.5 mm": dict(dx=+0.5),
                 "profile rep2": dict(prof="rep2"), "profile rep1": dict(prof="rep1"), "profile rep3": dict(prof="rep3"), "speed 0.10": dict(vpk=0.10), "speed 0.15": dict(vpk=0.15),
                 "kappa sinusoid": dict(kappa=kap["sine"]), "kappa sensor input": dict(kappa=kap["sensor_input"]), "kappa video rep2": dict(kappa=float(np.mean([kap["video_rep2_o1"], kap["video_rep2_o2"]]))),
-                "in-plane only (x,y)": dict(mode="inplane"), "profile shape convex": dict(gname="convex"), "profile shape concave": dict(gname="concave")})
+                "full 3D magnitude (upper bound)": dict(mode="norm3"), "tilt 20 deg about x": dict(mode="tilt20x"), "tilt 20 deg about y": dict(mode="tilt20y"), "tilt 40 deg about x": dict(mode="tilt40x"), "tilt 40 deg about y": dict(mode="tilt40y"), "profile shape convex": dict(gname="convex"), "profile shape concave": dict(gname="concave")})
     if have_lid: one["rigid top (lid)"] = dict(lid=True, gname="linear")
     tor = {}
     for name, kw in one.items():
@@ -222,7 +236,7 @@ def run(args):
     for n in range(N):
         kw = dict(level=str(rng.choice(sorted(bases) if not have_lid else [k for k in sorted(bases) if k != "lid"])), prof=str(rng.choice(["pooled", "rep2"])), vpk=float(rng.uniform(*V_RANGE)),
                   kappa=float(rng.choice([kap["sensor_midpoint"], kap["sensor_output"], np.mean([kap["video_rep2_o1"], kap["video_rep2_o2"]]), kap["sine"]])),
-                  dz=float(rng.choice([-1, -.5, 0, .5, 1.0])), dx=float(rng.choice([-.5, -.25, 0, .25, .5])), gname=str(rng.choice(["linear", "linear", "convex", "concave"])), mode=str(rng.choice(["norm3", "inplane"])))
+                  dz=float(rng.choice([-.5, -.25, 0, .25, .5])), dx=float(rng.choice([-.25, -.125, 0, .125, .25])), gname=str(rng.choice(["linear", "linear", "convex", "concave"])), mode=str(rng.choice(["inplane", "inplane", "inplane", "norm3", "tilt20x", "tilt20y", "tilt40x", "tilt40y"])))
         r = scenario_fit(bases, cache=cache, **kw); rec.append(dict(kw, **{k: float(v) for k, v in r.items() if k in ("a0", "a1", "v0", "v1", "D1", "D0", "Dmid", "in_mid", "mid_out", "C1", "C0", "chi2")}, pred=r["pred"].tolist(), obs=r["obs"].tolist()))
         if r["chi2"] <= CHI_OK:
             ru = scenario_fit(bases, cache=cache, **dict(kw, tied=False)); recu.append({k: float(v) for k, v in ru.items() if k in ("a0", "a1", "v0", "v1", "D1", "D0", "Dmid", "in_mid", "mid_out", "C1", "C0", "chi2")})
@@ -241,7 +255,8 @@ def run(args):
     print("share of var(log D1) explained by each factor (one-way R^2):", {k: round(v, 2) for k, v in share.items()})
     # E-required (kPa) per sensor pair = sensor p-p / (video mmHg per kPa)
     Ereq = {}
-    for nm, col, sv_ in (("input-output", "D1", sp["in_out"]), ("input-midpoint", "in_mid", sp["in_mid"]), ("midpoint-output", "mid_out", sp["mid_out"])):
+    for nm, col, sv_ in (("input-output", "D1", sp["in_out"]), ("input-midpoint", "in_mid", sp["in_mid"]), ("midpoint-output", "mid_out", sp["mid_out"]),
+                         ("common mode: midpoint p-p = U-bend end", "a0", sp["mid_pp"]), ("common mode: output p-p = venous port end", "v1", sp["out_pp"]), ("common mode: input p-p = arterial port end", "a1", sp["input_pp"])):
         e = sv_ / df[col].clip(lower=0.02); Ereq[nm] = dict(sensor=sv_, q=q(e), video_q=q(df[col]))
         print("E required %-16s sensor %.2f mmHg : p5/16/50/84/95 = %s kPa" % (nm, sv_, np.round(q(e), 2)))
     # table of video-implied pressures for each E
@@ -275,12 +290,12 @@ def make_figure(out, df, dfu, curves, f, g, bases, finest):
     a.annotate("dotted = extrapolation; U-bend-end tie D=0 assumed", (4.2, 0.9), fontsize=7, color=GR, ha="center")
     a.set_xlabel("position along gel y (mm): U-bend end (-)  ...  inlet / port end (+)"); a.set_ylabel("arterial - venous pulse p-p (mmHg)"); a.set_title("a  Video-implied differential pressure vs gel stiffness E"); a.legend(fontsize=6.6, loc="upper left", frameon=False); a.set_ylim(0, 14)
     # b: E required
-    names = ["input-output", "input-midpoint", "midpoint-output"]; ypos = np.arange(len(names))[::-1]
-    b.axvspan(1, 5, color=LG, alpha=0.35, lw=0); b.text(2.2, 2.62, "plausible 5% GelMA, weak UV: 1-5 kPa (assumed, literature)", fontsize=7, color=GR, va="bottom")
+    names = list(out["Ereq"]); ypos = np.arange(len(names))[::-1]
+    b.axvspan(1, 5, color=LG, alpha=0.35, lw=0); b.text(1.2, len(names) - 0.4, "plausible 5% GelMA, weak UV: 1-5 kPa (assumed, literature)", fontsize=7, color=GR, va="bottom")
     for yy, nm in zip(ypos, names):
-        q = out["Ereq"][nm]["q"]; b.plot([q[0], min(q[4], 150)], [yy, yy], color="#9ecae1", lw=6, solid_capstyle="butt"); b.plot([q[1], min(q[3], 150)], [yy, yy], color="#4292c6", lw=6, solid_capstyle="butt"); b.plot([q[2]], [yy], "|", color="#08306b", ms=16, mew=2.5)
-        b.text(min(q[4], 150) * 1.08, yy, ("%.1f (%.1f-%.1f) kPa" % (q[2], q[1], q[3])) if q[3] < 300 else "median %.0f; >= %.1f kPa (68%%); upper end undetermined" % (q[2], q[1]), va="center", fontsize=7.5)
-    b.set_yticks(ypos); b.set_yticklabels(["%s\nsensor %.2f mmHg p-p" % (n, out["Ereq"][n]["sensor"]) for n in names]); b.set_xscale("log"); b.set_xlim(0.8, 400); b.set_ylim(-0.6, 3.0)
+        q = out["Ereq"][nm]["q"]; b.plot([q[0], min(q[4], 3000)], [yy, yy], color="#9ecae1", lw=6, solid_capstyle="butt"); b.plot([q[1], min(q[3], 150)], [yy, yy], color="#4292c6", lw=6, solid_capstyle="butt"); b.plot([q[2]], [yy], "|", color="#08306b", ms=16, mew=2.5)
+        b.text(min(q[4], 3000) * 1.08, yy, ("%.1f (%.1f-%.1f) kPa" % (q[2], q[1], q[3])) if q[3] < 6000 else "median %.0f; >= %.1f kPa (68%%); upper end undetermined" % (q[2], q[1]), va="center", fontsize=7.5)
+    b.set_yticks(ypos); b.set_yticklabels(["%s\nsensor %.2f mmHg p-p" % (n, out["Ereq"][n]["sensor"]) for n in names]); b.set_xscale("log"); b.set_xlim(0.5, 5000); b.set_ylim(-0.6, len(names) - 0.1)
     b.set_xlabel("E (kPa) required for video to equal that sensor pair (bar: 68%, light: 90%)"); b.set_title("b  Gel stiffness needed to reconcile video with each sensor pair")
     # c: measured vs fitted
     x = np.arange(4); kc = out["kappa_central"]
@@ -293,8 +308,8 @@ def make_figure(out, df, dfu, curves, f, g, bases, finest):
     tor = out["tornado"]; items = [(k, v["D1"]) for k, v in tor.items() if k != "central"]; D0 = tor["central"]["D1"]; items.sort(key=lambda t: -abs(t[1] - D0))
     yy = np.arange(len(items))[::-1]; d.barh(yy, [v - D0 for _, v in items], left=D0, color=["#4292c6" if v >= D0 else "#9ecae1" for _, v in items], height=0.7); d.axvline(D0, color="k", lw=0.8)
     d.set_yticks(yy); d.set_yticklabels([k for k, _ in items], fontsize=7); d.set_xlabel("port-end differential D (mmHg per kPa), one factor changed at a time"); d.set_title("d  Sensitivity (central %.2f mmHg/kPa; assumed/model factors)" % D0)
-    fig.text(0.01, 0.005, "Labels: video-constrained = organoid speed/profile (0.10-0.15 mm/s peak, 3 reps) -> p/E; assumed = sinusoid/waveform kappa, depth z=5.5 mm, ordering p_art >= p_ubend >= p_ven, U-bend tie, linear decay; sensor-estimated = MPRLS beat-averaged p-p. Pulsatile only: no zero reference in video.".replace("; sensor-estimated", ";\nsensor-estimated"), fontsize=6.8, color=GR)
-    fig.tight_layout(rect=(0, 0.02, 1, 1)); fig.savefig(SCR + "/final_video_pressure.png", dpi=170); print("wrote", SCR + "/final_video_pressure.png")
+    fig.text(0.01, 0.002, __import__("textwrap").fill("Labels: video-constrained = organoid speed/profile (0.10-0.15 mm/s peak, 3 reps) -> p/E; assumed = sinusoid/waveform kappa, depth z=ZORG mm (1.5 mm below the gel top, +/-0.5), top-down in-plane observable (3D / tilted views as bounds), ordering p_art >= p_ubend >= p_ven, U-bend tie, linear decay; sensor-estimated = MPRLS beat-averaged p-p. Pulsatile only: no zero reference in video.".replace("; sensor-estimated", ";\nsensor-estimated").replace("ZORG", "%.1f" % z_org()).replace("\n", " "), 230), fontsize=6.8, color=GR)
+    fig.tight_layout(rect=(0, 0.035, 1, 1)); fig.savefig(SCR + "/final_video_pressure.png", dpi=170); print("wrote", SCR + "/final_video_pressure.png")
 
 # ───────────────────────── rigid-top basis (top-boundary sensitivity) ─────────────────────────
 def lid_solve():

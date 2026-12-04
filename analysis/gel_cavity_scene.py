@@ -28,12 +28,21 @@ N_F = LogNorm(1e-7, 1e3)                   # mm/s
 N_R = Normalize(0.0, 240.0)
 GEL_NEUTRAL = np.array([0.96, 0.93, 0.84])
 C.DEV_RGB[:] = (0.86, 0.86, 0.85); C.CAP_RGB[:] = (0.50, 0.50, 0.50)
-LABEL = {"p": "pressure above outlet diastolic (mmHg)", "f": "speed (mm/s, log): perfusate mean velocity / gel Darcy seepage", "r": "Reynolds number (local bore, local mean velocity)"}
+LABEL = {"p": "pressure above outlet diastolic (mmHg)" if C.ANCHOR != "reanchor" else "gauge pressure (mmHg; sensor reference = outlet-tap zero, same as the media head)", "f": "speed (mm/s, log): perfusate mean velocity / gel Darcy seepage", "r": "Reynolds number (local bore, local mean velocity)"}
 CMN = {"p": (CM_P, N_P), "f": (CM_F, N_F), "r": (CM_R, N_R)}
 OUT = "."
 SUF = ""                    # filename suffix (e.g. "_coupled" when gel_cavity_extra installs the coupled model)
 SUBTITLE = None             # override of the anchoring subtitle
 TAG = ""                    # appended to figure titles
+
+def set_scales():
+    """re-anchored mode: colour limits for the lower pressures (fixed across time): pressure 0 .. next 0.5 above the cycle maximum; Re 0 .. next 20 above the maximum."""
+    if C.ANCHOR != "reanchor": return
+    phs = np.arange(0, 1, 1 / 60); sts = [C.lumen_state(p) for p in phs]
+    pmax = max(s_["p"].max() for s_ in sts); rmax = max(s_["Re"].max() for s_ in sts)
+    N_P.vmin, N_P.vmax = 0.0, float(np.ceil(pmax * 2) / 2); N_R.vmin, N_R.vmax = 0.0, float(np.ceil(rmax / 20) * 20); S_INFO.update(pmax=pmax, rmax=rmax)
+    log("colour scales: pressure 0..%.1f mmHg (cycle max %.2f), Re 0..%.0f (max %.0f)" % (N_P.vmax, pmax, N_R.vmax, rmax))
+S_INFO = {}
 
 def color_fns(q, ph):
     """-> gel_rgb(P), fluid_rgb(P) for quantity q in {'p','f','r'} at phase ph."""
@@ -74,12 +83,24 @@ def views():
 
 def subtitle():
     if SUBTITLE: return SUBTITLE
+    if C.ANCHOR == "reanchor": return subtitle_re()
     return ("ANCHORS — geometry: STL (lumen axes, bores %.1f / %.1f mm, U-bend, stubs) + 1.8 mm rod-molded gel lumens, GelMA to 70 %% depth.  "
             "SENSOR-ESTIMATED taps (beat-averaged MPRLS, 1.76 Hz) set pulse amplitude in the rigid plastic: inlet %.1f (upper-bound-like: pump vibration), U-bend %.2f, outlet %.2f mmHg p-p.\n"
             "Gradient shape along the gel span: imaging per-organoid profile (gold standard); all attenuation is put in the compliant gel lumens. "
             "Viscous (Poiseuille) drop from Q = 0.06 mL/s mean, x5 peak: only %.2f mmHg mean over the whole path.  "
             "Gel: Laplace, free top surface p = 0;  seepage = Darcy, k = 1e-16 m², µ = 1 mPa·s."
             % (2 * M.LUM["art"]["rbore"], 2 * M.LUM["ven"]["rbore"], TAP_IN, TAP_MID, TAP_OUT, M.s_v0[0]))
+
+def subtitle_re():
+    import textwrap
+    R = C.M.RE; me = R["meta"]; ia = np.where(C.M.s_gel & C.M.s_art)[0][0]
+    Etxt = ("E = %.1f kPa ASSUMED (literature; the video-fitted E is not distinguishable from it, see final_reanchor_scenarios.png)" if me["key"] in ("b", "d") else "E = %.1f kPa FITTED to the organoid motion") % (me["E"] / 1e3)
+    t = ("VIDEO-constrained (primary): organoid motion at the organoids (peak 0.10-0.15 mm/s, 1.5 mm below the gel top, seen top-down) is reproduced by the model; %s.  The pulse at the gel inlet (%.2f mmHg p-p) is model-implied by the fit.  "
+         "SENSOR-estimated: midpoint (U-bend) %.2f and output %.2f mmHg p-p, means %.2f / %.2f mmHg gauge.  The INPUT sensor is EXCLUDED (vibration/bubbles, far upstream) - weight 0.  "
+         "COMPUTED: 1D Womersley flow + gel-lumen compliance (3D FE, STL bores); arterial mean = midpoint mean + viscous drop %.2f mmHg (computed, NOT measured).  "
+         "ASSUMED: gel top = media head +%.2f mmHg (range 0.15-0.37; same gauge as the sensors), mean flow %.2f mL/s with x5 peak and the measured MIDPOINT pulse shape (mean flow pending measurement), soft outlet tube + inlet tubing compliance, Darcy k = 1e-16 m2, mu = 1 mPa s."
+         % (Etxt, float(C.M.s_A[ia]), TAP_MID, C.TAP_OUT, C.TAP_MEAN["midpoint"], C.TAP_MEAN["output"], float(C.M.s_B[ia] - C.TAP_MEAN["midpoint"]), C.P_TOP, R["Qm"] * 1e6))
+    return textwrap.fill(t, 270)
 
 def cbar(fig, cax, q, **kw):
     cmap, norm = CMN[q]
@@ -141,7 +162,7 @@ def txt(ax, vis, P, s, dx=0, dy=0, **kw):
 # ───────────────────────── figures ─────────────────────────
 def fig_pressure():
     V = views(); PW, PH_ = 1150, 800; ph = PH_PEAK
-    spec = [("A  Opaque gel (free surface is p = 0, so the top is pale)", "pA", dict(V["obl"], gel="opaque")),
+    spec = [("A  Opaque gel (top surface = media head, %s)" % ("p = 0" if C.ANCHOR != "reanchor" else "+%.2f mmHg" % C.P_TOP), "pA", dict(V["obl"], gel="opaque")),
             ("B  Same camera, translucent gel: lattice, troughs, stubs and lumens show through", "pB", dict(V["obl"], gel="translucent")),
             ("C  Top-down through the translucent gel (ports at right, arterial lumen on top)", "pC", dict(V["top"], gel="translucent")),
             ("D  Cut at lumen-axis height z = %.1f mm: pressure INSIDE the whole flow path + gel" % M.ZL, "pD", dict(V["zcut_obl"])),
@@ -153,21 +174,36 @@ def fig_pressure():
         img, vis = render("p", ph, key, W=PW, Hh=PH_, ss=3 if kw.get("gel") != "translucent" else 2, **kw)
         ax = fig.add_subplot(gs[i // 3, i % 3]); panel(ax, img, title)
         if key == "pD":
-            txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "inlet %.2f" % TAP_IN, dx=-125, dy=-40, fontsize=10); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet %.2f" % TAP_OUT, dx=40, dy=62, fontsize=10)
-            txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend %.2f" % TAP_MID, dx=95, dy=75, fontsize=10)
+            if C.ANCHOR == "reanchor":
+                ia = np.where(M.s_gel & M.s_art)[0][0]
+                txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "gel inlet (model) %.2f p-p" % M.s_A[ia], dx=-125, dy=-40, fontsize=9.5); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet (sensor) %.2f p-p" % TAP_OUT, dx=40, dy=62, fontsize=9.5)
+                txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend (sensor) %.2f p-p" % TAP_MID, dx=95, dy=75, fontsize=9.5)
+            else:
+                txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "inlet %.2f" % TAP_IN, dx=-125, dy=-40, fontsize=10); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet %.2f" % TAP_OUT, dx=40, dy=62, fontsize=10)
+                txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend %.2f" % TAP_MID, dx=95, dy=75, fontsize=10)
         if key == "pE":
             txt(ax, vis, [M.LUM["art"]["x"], 3, M.ZL], "arterial\nlumen", dy=-62, fontsize=9.5); txt(ax, vis, [M.LUM["ven"]["x"], 3, M.ZL], "venous\nlumen", dy=-62, fontsize=9.5)
-            txt(ax, vis, [0, 3, M.ZTOP], "free gel surface, p = 0", dy=16, fontsize=9.5)
+            txt(ax, vis, [0, 3, M.ZTOP], ("free gel surface, p = 0" if C.ANCHOR != "reanchor" else "free surface = media head +%.2f" % C.P_TOP), dy=16, fontsize=9.5)
         log("pressure panel", key)
     cbar(fig, fig.add_axes([0.955, 0.15, 0.011, 0.6]), "p")
     fig.text(0.01, 0.988, "Pressure at peak systole — gel and perfusate along the whole path, one scene / one camera / one z-buffer per panel" + TAG, fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.953, subtitle(), fontsize=9.6, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_pressure{SUF}.png", dpi=100); plt.close(fig); log("wrote final_pressure%s.png" % SUF)
 
+def wrapp(t, w=270):
+    import textwrap
+    return "\n".join(textwrap.fill(p, w) for p in t.split("\n"))
+
+def seep_note(a):
+    if C.ANCHOR != "reanchor": return ""
+    w = a["wall_flux_nLs"]; dv, da = a["ven_lumen_minus_head_min"], a["art_lumen_minus_head_min"]
+    return ("\nSeepage direction (media head +%.2f mmHg, same gauge): over the cycle the venous lumen stays at or above the head within %.2f mmHg (its lowest point, U-bend end in diastole, is %+.2f mmHg relative to the head) and the net venous wall flux is %.2f..%.2f nL/s (+ = out of lumen), "
+            "so media is %s into the venous lumen.  The arterial inlet end troughs %+.2f mmHg relative to the head in diastole (net arterial wall flux %.2f..%.2f nL/s): a small diastolic inflow at the arterial inlet end is possible." % (a["p_top"], abs(dv), dv, w["ven_min"], w["ven_max"], "NOT drawn" if not a["media_drawn_into_ven"] else "DRAWN", da, w["art_min"], w["art_max"]))
+
 def fig_flow():
     V = views(); ph = PH_PEAK; a = C.anchors()
     fig = plt.figure(figsize=(21, 11.6), facecolor="white")
-    gs = fig.add_gridspec(2, 2, left=0.01, right=0.89, top=0.865, bottom=0.02, wspace=0.03, hspace=0.11, width_ratios=[1.45, 1], height_ratios=[1.12, 1])
+    gs = fig.add_gridspec(2, 2, left=0.01, right=0.89, top=0.815, bottom=0.02, wspace=0.03, hspace=0.11, width_ratios=[1.45, 1], height_ratios=[1.12, 1])
     # A: z-cut top-down
     img, vis = render("f", ph, "fA", W=1500, Hh=800, ss=3, **V["zcut_top"]); ax = fig.add_subplot(gs[0, 0])
     panel(ax, img, "A  Cut at lumen-axis height (z = %.1f mm), top-down: perfusate round the U-bend; seepage in the gel" % M.ZL)
@@ -191,10 +227,9 @@ def fig_flow():
     cb.ax.text(-0.6, 30, "perfusate in\nlumens/tubes", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5, color="#0b4d1c")
     cb.ax.text(-0.6, 8e-6, "gel Darcy\nseepage", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5, color="#2e7d32")
     fig.text(0.01, 0.988, "Flow speed at peak systole — perfusate and gel Darcy seepage on ONE log scale; arrows = direction only" + TAG, fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.957, subtitle() + "\nPeak lumen velocity: arterial gel lumen %.1f cm/s (mean %.1f), venous %.1f.  Gel seepage: median %.1e, 99th pct %.1e, max %.1e mm/s (%.0f nm/s at the arterial lumen wall) "
+    fig.text(0.01, 0.957, wrapp(subtitle() + "\nPeak lumen velocity: arterial gel lumen %.1f cm/s (mean %.1f), venous %.1f.  Gel seepage: median %.1e, 99th pct %.1e, max %.1e mm/s (%.0f nm/s at the arterial lumen wall) "
              "— total seepage out of the arterial lumen = %.0e of the peak lumen flow."
-             % (a["rows"][2]["Upeak"], a["rows"][2]["Umean"], a["rows"][4]["Upeak"], a["seep_med"], a["seep_p99"], a["seep_max"], a["seep_max"] * 1e6, a["seep_ratio"]),
-             fontsize=9.6, va="top", color="0.25", linespacing=1.35)
+             % (a["rows"][2]["Upeak"], a["rows"][2]["Umean"], a["rows"][4]["Upeak"], a["seep_med"], a["seep_p99"], a["seep_max"], a["seep_max"] * 1e6, a["seep_ratio"]) + seep_note(a)), fontsize=9.4, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_flow{SUF}.png", dpi=100); plt.close(fig); log("wrote final_flow%s.png" % SUF)
 
 def shade_spans(ax):
@@ -206,7 +241,7 @@ def shade_spans(ax):
 def fig_reynolds():
     V = views(); ph = PH_PEAK; a = C.anchors()
     fig = plt.figure(figsize=(21, 12.2), facecolor="white")
-    gs = fig.add_gridspec(2, 3, left=0.04, right=0.94, top=0.875, bottom=0.06, wspace=0.2, hspace=0.16, height_ratios=[1.55, 1])
+    gs = fig.add_gridspec(2, 3, left=0.04, right=0.94, top=0.835, bottom=0.06, wspace=0.2, hspace=0.16, height_ratios=[1.55, 1])
     img, vis = render("r", ph, "rA", W=1500, Hh=820, ss=3, **V["zcut_top"]); ax = fig.add_subplot(gs[0, 0:2])
     panel(ax, img, "A  Reynolds number inside the flow path at peak systole (cut at lumen-axis height, top-down; gel shown uncoloured)")
     lumen_arrows(ax, vis, ph, s_marks(), length=2.6)
@@ -231,11 +266,11 @@ def fig_reynolds():
     ax = fig.add_subplot(gs[1, 2]); shade_spans(ax)
     Rmax = np.max([s["Re"] for s in sts], 0); Rr = np.max([s["Re"] for s in str_], 0); Rm = C.RHO * Um / 100 * M.s_D * 1e-3 / C.MU
     ax.plot(M.s, Rr, color="0.45", lw=1.4, ls="--", label="peak, rigid lumen"); ax.plot(M.s, Rmax, color="#3f007d", lw=2, label="peak, dilating gel lumen"); ax.plot(M.s, Rm, color="#9e9ac8", lw=2, label="cycle mean")
-    ax.set_ylabel("Reynolds number"); ax.set_ylim(0, 240); ax.legend(fontsize=8.5); ax.set_title("E  Re = ρ U D / µ  (laminar everywhere; Womersley ≈ %.1f in the gel lumen)" % a["womersley_gel"], loc="left", fontsize=11)
+    ax.set_ylabel("Reynolds number"); ax.set_ylim(0, N_R.vmax if C.ANCHOR == "reanchor" else 240); ax.legend(fontsize=8.5); ax.set_title("E  Re = ρ U D / µ  (laminar everywhere; Womersley ≈ %.1f in the gel lumen)" % a["womersley_gel"], loc="left", fontsize=11)
     fig.text(0.01, 0.988, "Reynolds number along the flow path — local STL bore × local mean velocity" + TAG, fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.957, subtitle() + "\nElastic effect: the gel lumen dilates with the pulse (%s), which lowers peak Re there by ≈ %.0f %% (Re ∝ Q/D). "
+    fig.text(0.01, 0.957, wrapp(subtitle() + "\nElastic effect: the gel lumen dilates with the pulse (%s), which lowers peak Re there by ≈ %.0f %% (Re ∝ Q/D). "
              "Brief flow reversal at the inlet in diastole follows from mean + ×5 peak with the assumed waveform; it is not measured."
-             % ("from the 3D elastic compliance" if SUBTITLE else "5 % at the inlet end is an ESTIMATE, scaled by the local pulse amplitude", 100 * (1 - Rmax[M.s_gel & M.s_art].max() / Rr[M.s_gel & M.s_art].max())), fontsize=9.6, va="top", color="0.25", linespacing=1.35)
+             % ("from the 3D elastic compliance" if SUBTITLE else "5 % at the inlet end is an ESTIMATE, scaled by the local pulse amplitude", 100 * (1 - Rmax[M.s_gel & M.s_art].max() / Rr[M.s_gel & M.s_art].max()))), fontsize=9.4, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_reynolds{SUF}.png", dpi=100); plt.close(fig); log("wrote final_reynolds%s.png" % SUF)
 
 PHASES = [0.0, 0.18, 0.36, PH_PEAK, 0.70, 0.85]      # increasing; PH_PEAK = peak of the measured pulse
@@ -245,15 +280,17 @@ def fig_timeseries():
     gs = fig.add_gridspec(4, 6, left=0.045, right=0.985, top=0.905, bottom=0.085, wspace=0.03, hspace=0.16, height_ratios=[0.62, 1, 1, 1])
     axw = fig.add_axes([0.2, 0.815, 0.6, 0.095]); pp = np.linspace(0, 1, 400)
     st0 = [C.lumen_state(p, s=np.array([0.0])) for p in pp]
-    axw.plot(pp, [C.lumen_state(p, s=np.array([0.0]))["p"][0] for p in pp], color="#08519c", lw=2, label="model inlet pressure = SENSOR input beat average (mmHg above outlet diastolic; ±3 SEM band)")
-    axw.plot(pp, [s["Q"][0] / C.Q_MEAN for s in st0], color="#238b45", lw=2, label="inlet flow / mean (mean, ×5 peak user-given; shape ASSUMED = measured pressure pulse)")
-    for k, c_ in (("input", "#08519c"), ("midpoint", "#6baed6"), ("output", "#9ecae1")):
+    re_ = C.ANCHOR == "reanchor"; ia = np.where(M.s_gel & M.s_art)[0][0]; sg = np.array([M.s[ia]]) if re_ else np.array([0.0])
+    axw.plot(pp, [C.lumen_state(p, s=sg)["p"][0] for p in pp], color="#08519c", lw=2, label=("model pressure at the gel inlet (fit; input NOT used)" if re_ else "model inlet pressure = SENSOR input beat average (mmHg above outlet diastolic; ±3 SEM band)"))
+    axw.plot(pp, [s["Q"][0] / C.QM() for s in st0], color="#238b45", lw=2, label="inlet flow / mean (x5 peak; shape ASSUMED = %s pulse)" % C.WAVE)
+    for k, c_ in (("input", "#08519c"), ("midpoint", "#238b45" if C.ANCHOR == "reanchor" else "#6baed6"), ("output", "#a63603" if C.ANCHOR == "reanchor" else "#9ecae1")):
         tt = C.SENS["time_ms"] * 1e-3 * C.F0_PULSE; m_, e_ = C.SENS[k + "_mean"], C.SENS[k + "_sem"]
+        if re_ and k == "input": axw.plot(tt, m_, color="0.65", lw=1.2, ls="--", label="SENSOR input: NOT USED (off scale, %.1f)" % m_.max()); continue
         if k != "input": axw.plot(tt, m_, color=c_, lw=1.3, label="SENSOR %s (±SEM band)" % k)
         axw.fill_between(tt, m_ - 3 * e_, m_ + 3 * e_, color=c_, alpha=0.35, lw=0)
     axw.axhline(0, color="k", lw=0.5)
-    for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, 12.2, "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
-    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 19); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=8, loc="upper left", ncol=2); axw.grid(alpha=0.25)
+    for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, (4.6 if re_ else 12.2), "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
+    axw.set_xlim(0, 1); axw.set_ylim((-2.0, 5.6) if re_ else (-1.2, 19)); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=7.5, loc="upper left", bbox_to_anchor=(1.005, 1.08), ncol=1, frameon=False) if re_ else axw.legend(fontsize=8, loc="upper left", ncol=2); axw.grid(alpha=0.25)
     names = {"p": "PRESSURE", "f": "FLOW SPEED (log)", "r": "REYNOLDS"}
     for r, q in enumerate("pfr"):
         for c, ph in enumerate(PHASES):
@@ -276,7 +313,7 @@ def gifs(nf=30):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     ff = imageio_ffmpeg.get_ffmpeg_exe(); V = views()
     phs = np.arange(nf) / nf; pp = np.linspace(0, 1, 300)
-    titles = {"p": "Pressure (mmHg above outlet diastolic)", "f": "Flow speed (mm/s, log): lumen velocity & gel seepage", "r": "Reynolds number in the flow path"}
+    titles = {"p": "Pressure (mmHg above outlet diastolic)" if C.ANCHOR != "reanchor" else "Gauge pressure (mmHg; sensor reference, media head +%.2f)" % C.P_TOP, "f": "Flow speed (mm/s, log): lumen velocity & gel seepage", "r": "Reynolds number in the flow path"}
     for q, name in (("p", "pressure"), ("f", "flow"), ("r", "reynolds")):
         frames = []
         right = "g_ycut" if q != "r" else "g_xcut"
@@ -293,7 +330,7 @@ def gifs(nf=30):
             fig.text(0.01, 0.975, titles[q], fontsize=12.5, weight="bold", va="top")
             cb = cbar(fig, fig.add_axes([0.05, 0.065, 0.50, 0.022]), q, orientation="horizontal"); cb.set_label(""); cb.ax.tick_params(labelsize=8)
             aw = fig.add_axes([0.66, 0.045, 0.31, 0.105]); aw.plot(pp, C.waveform(pp), color="0.3", lw=1.3); aw.plot([ph], [C.waveform(ph)], "o", color="#cb181d", ms=6)
-            aw.set_xlim(0, 1); aw.set_ylim(-0.08, 1.12); aw.set_xticks([]); aw.set_yticks([]); aw.set_title("pump pulse, t = %3.0f ms of %.0f" % (1e3 * ph / C.F0_PULSE, 1e3 / C.F0_PULSE), fontsize=8, pad=2)
+            aw.set_xlim(0, 1); aw.set_ylim(-0.08, 1.12); aw.set_xticks([]); aw.set_yticks([]); aw.set_title(("pump pulse" if C.ANCHOR != "reanchor" else "midpoint pulse (measured)") + ", t = %3.0f ms of %.0f" % (1e3 * ph / C.F0_PULSE, 1e3 / C.F0_PULSE), fontsize=8, pad=2)
             cv = FigureCanvasAgg(fig); cv.draw(); frames.append(np.asarray(cv.buffer_rgba())[..., :3].copy()); plt.close(fig)
         Hh, W = frames[0].shape[:2]; rawp = f"{OUT}/_g.raw"; np.stack(frames).tofile(rawp); pal = f"{OUT}/_pal.png"; gif = f"{OUT}/final_{name}{SUF}_cycle.gif"
         inp = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (W, Hh), "-r", "10", "-i", rawp]
@@ -370,6 +407,9 @@ def main(argv=None):
     what = a.what or ["report", "verify", "pressure", "flow", "reynolds", "timeseries", "gifs"]
     C.build(OUT)
     fn = dict(report=report, verify=fig_verify, pressure=fig_pressure, flow=fig_flow, reynolds=fig_reynolds, timeseries=fig_timeseries, gifs=gifs)
+    set_scales()
+    if C.ANCHOR == "reanchor":
+        global SUBTITLE; SUBTITLE = subtitle_re()
     for w in what: fn[w]()
     return 0
 

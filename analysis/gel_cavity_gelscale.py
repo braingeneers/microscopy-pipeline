@@ -51,27 +51,30 @@ def fig_pressure():
     cuts = [("z = %.1f mm (lumen-axis height)" % M.ZL, "gA", V["zcut_obl"], 2, M.ZL),
             ("y = 3 mm cross-section", "gB", V["ycut"], 1, 3.0),
             ("x = %.1f mm, lengthwise along the arterial lumen" % M.LUM["art"]["x"], "gC", V["xcut"], 0, M.LUM["art"]["x"])]
-    rows = [(2.0, np.arange(0.25, 2.0001, 0.25), "%.2g"), (0.5, np.arange(0.05, 0.5001, 0.05), "%.2f")]
+    RE = C.ANCHOR == "reanchor"
+    rows = [(0.0, 1.5), (0.2, 0.8)] if RE else [(0.0, 2.0), (0.0, 0.5)]                  # (low, high) colour limits, mmHg
+    rows = [(lo, hi, None, "%.2g") for lo, hi in rows]
     fig = plt.figure(figsize=(21, 11.6), facecolor="white")
-    gs = fig.add_gridspec(2, 3, left=0.01, right=0.915, top=0.90, bottom=0.04, wspace=0.03, hspace=0.12)
-    for r, (hi, lev, fmt) in enumerate(rows):
-        norm = Normalize(0, hi); cmap = gel_cmap(S.CM_P)
+    gs = fig.add_gridspec(2, 3, left=0.01, right=0.915, top=0.80, bottom=0.04, wspace=0.03, hspace=0.12)
+    for r, (lo, hi, lev, fmt) in enumerate(rows):
+        norm = Normalize(lo, hi); cmap = gel_cmap(S.CM_P)
         gel = lambda P, norm=norm, cmap=cmap: cmap(norm(C.gel_pressure_at(P, ph)))[:, :3]
         flu = lambda P: np.broadcast_to(OFF, P.shape)
         for c, (name, key, kw, ax_, val) in enumerate(cuts):
             v = S.get_vis(key + "p", W=PW, Hh=PH_, ss=3, **kw); img = C.shade(v, gel, flu, mfp=5.0)
-            ax = fig.add_subplot(gs[r, c]); S.panel(ax, img, "%s   [colour scale 0–%g mmHg]" % ("ABCDEF"[3 * r + c] + "  " + name, hi))
+            ax = fig.add_subplot(gs[r, c]); S.panel(ax, img, "%s   [colour scale %g–%g mmHg]" % ("ABCDEF"[3 * r + c] + "  " + name, lo, hi))
             if c == 1:
                 txt2(ax, v, [M.LUM["art"]["x"], 3, M.ZL], "arterial\nlumen", dy=-62)
                 txt2(ax, v, [M.LUM["ven"]["x"], 3, M.ZL], "venous\nlumen", dy=-62)
             log("pressure gelscale", r, c)
         cax = fig.add_axes([0.93, 0.56 - 0.45 * r, 0.011, 0.28])
-        cb = fig.colorbar(cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax, extend="max"); cb.set_label("gel pressure above outlet diastolic (mmHg)", fontsize=9.5)
+        cb = fig.colorbar(cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax, extend="max"); cb.set_label("gel pressure (mmHg gauge; media head +%.2f)" % C.P_TOP if RE else "gel pressure above outlet diastolic (mmHg)", fontsize=9.5)
         cb.ax.text(0.5, 1.0 + 0.06, "above %g:\nsaturated" % hi, transform=cb.ax.transAxes, fontsize=8.5, ha="center")
-    fig.legend(handles=[Patch(color=OFF, label="OFF SCALE: perfusate in the channels (up to %.1f mmHg), flat colour; gel above the limit saturates dark blue" % PKP)],
+    fig.legend(handles=[Patch(color=OFF, label="OFF SCALE: perfusate in the channels (up to %.2f mmHg), flat colour; gel above the limit saturates dark blue" % PKP)],
                loc="lower right", bbox_to_anchor=(0.915, 0.0), fontsize=9.5, ncol=1, frameon=False)
-    fig.text(0.01, 0.99, "Gel-scaled pressure at peak systole — colour limits set for the gel interior (top 0–2 mmHg, bottom 0–0.5 mmHg)", fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.958, "Same field as final_pressure.png (anchored model: sensor amplitudes + imaging per-organoid gradient; Laplace in the gel, free top surface p = 0), only re-scaled.  "
+    fig.text(0.01, 0.99, "Gel-scaled pressure at peak systole — colour limits set for the gel interior (top %g–%g mmHg, bottom %g–%g mmHg)" % (rows[0][0], rows[0][1], rows[1][0], rows[1][1]), fontsize=16, va="top", weight="bold")
+    if RE: fig.text(0.01, 0.958, S.wrapp(S.subtitle_re() + "\nGel-scaled view of the same field as final_pressure.png (Laplace in the gel; lumen walls = model pressure, free top = media head).  Peak lumen pressure %.2f mmHg is off scale (plum) in the channels; the bottom row zooms the far field toward the media-head level." % PKP), fontsize=9.2, va="top", color="0.25", linespacing=1.35)
+    else: fig.text(0.01, 0.958, "Same field as final_pressure.png (anchored model: sensor amplitudes + imaging per-organoid gradient; Laplace in the gel, free top surface p = 0), only re-scaled.  "
              "The channels are far above the gel limits and are deliberately blown out.\nGel at the lumen walls is 0–%.1f mmHg, so the dark-blue saturated gel hugs the arterial lumen (top row) and "
              "fills most of the arterial half (bottom row); the bottom row resolves the far-field gel and the free-surface zero." % PKP, fontsize=9.8, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_pressure_gelscale.png", dpi=100); plt.close(fig); log("wrote final_pressure_gelscale.png")
@@ -101,7 +104,7 @@ def fig_flow():
     V = S.views(); ph = PH_PEAK; cmap = gel_cmap(S.CM_F)
     gel = lambda P: cmap(N_G(np.clip(C.gel_seepage_at(P, ph), 1e-7, None)))[:, :3]; flu = lambda P: np.broadcast_to(OFF, P.shape)
     fig = plt.figure(figsize=(21, 12.6), facecolor="white")
-    gs = fig.add_gridspec(2, 2, left=0.01, right=0.90, top=0.87, bottom=0.05, wspace=0.05, hspace=0.12, width_ratios=[1.45, 1], height_ratios=[1.12, 1])
+    gs = fig.add_gridspec(2, 2, left=0.01, right=0.90, top=0.80, bottom=0.05, wspace=0.05, hspace=0.12, width_ratios=[1.45, 1], height_ratios=[1.12, 1])
     v = S.get_vis("hA", W=1500, Hh=800, ss=3, **V["zcut_top"]); ax = fig.add_subplot(gs[0, 0])
     S.panel(ax, C.shade(v, gel, flu, mfp=5.0), "A  Cut at lumen-axis height (z = %.1f mm), top-down" % M.ZL); sized_arrows(ax, v, 2, M.ZL, ph, 2.2, 1.9)
     S.txt(ax, v, [M.LUM["art"]["x"], 31, M.ZL], "IN", dx=62, color="k", weight="bold", fontsize=11); S.txt(ax, v, [M.LUM["ven"]["x"], 25.5, M.ZL], "OUT", dx=70, color="k", weight="bold", fontsize=11)
@@ -133,9 +136,10 @@ def fig_flow():
                         plt.Line2D([0], [0], color="k", marker=r"$\rightarrow$", ls="", ms=11, label="arrow = seepage direction in plane; length grows with log10 speed (short = 1e-7, long = 1e-4 mm/s)")],
                loc="lower left", bbox_to_anchor=(0.01, 0.0), fontsize=9.5, ncol=2, frameon=False)
     a = C.anchors()
-    fig.text(0.01, 0.99, "Gel-scaled Darcy seepage at peak systole — colour 1e-7 … 1e-4 mm/s, perfusate marked off scale", fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.958, "Same anchored pressure field as final_flow.png, Darcy q = −(k/µ)∇p with k = 1e-16 m², µ = 1 mPa·s (k is a literature value for 5 %% GelMA, not measured).  Gel seepage: median %.1e, 99th pct %.1e, max %.1e mm/s.\n"
-             "Seepage is 3–6 decades below the imaged gel (solid) motion of 0.10–0.15 mm/s: the imaged motion is poroelastic deformation, not fluid flux." % (a["seep_med"], a["seep_p99"], a["seep_max"]) + "\n" + WTXT, fontsize=9.8, va="top", color="0.25", linespacing=1.35)
+    fig.text(0.01, 0.99, "Gel-scaled Darcy seepage at peak systole — colour 1e-7 … 1e-4 mm/s, perfusate marked off scale (no contour lines)", fontsize=16, va="top", weight="bold")
+    pre = (S.subtitle_re() + "\n") if C.ANCHOR == "reanchor" else ""
+    fig.text(0.01, 0.958, S.wrapp(pre + "Same pressure field as final_flow.png, Darcy q = −(k/µ)∇p with k = 1e-16 m², µ = 1 mPa·s (k is a literature value for 5 %% GelMA, not measured).  Gel seepage: median %.1e, 99th pct %.1e, max %.1e mm/s.\n"
+             "Seepage is 3–6 decades below the imaged gel (solid) motion of 0.10–0.15 mm/s: the imaged motion is poroelastic deformation, not fluid flux." % (a["seep_med"], a["seep_p99"], a["seep_max"]) + "\n" + WTXT + S.seep_note(a)), fontsize=9.0 if C.ANCHOR == "reanchor" else 9.8, va="top", color="0.25", linespacing=1.3)
     fig.savefig(f"{OUT}/final_flow_gelscale.png", dpi=100); plt.close(fig); log("wrote final_flow_gelscale.png")
 
 OUT = "."
@@ -146,6 +150,6 @@ def main():
     if a.grid and abs(a.grid - C.H) > 1e-9:            # C.H is read at import: re-exec with GEL_H set
         os.environ["GEL_H"] = str(a.grid); os.execv(sys.executable, [sys.executable] + sys.argv)
     global PKP
-    OUT = a.out; C.build(OUT); PKP = float(C.lumen_state(PH_PEAK)["p"].max())
+    OUT = a.out; C.build(OUT); PKP = float(C.lumen_state(PH_PEAK)["p"].max()); S.set_scales()
     for w in a.what: dict(pressure=fig_pressure, flow=fig_flow)[w]()
 if __name__ == "__main__": main()
