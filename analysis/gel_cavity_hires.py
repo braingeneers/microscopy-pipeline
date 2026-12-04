@@ -20,6 +20,10 @@ from gel_cavity_core import M, log, MMHG
 NU = 0.499
 
 def rss_gb(): return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
+def limit_address_space(gb=11.5):
+    """hard cap so a runaway level raises MemoryError in THIS process instead of triggering the shared OOM killer"""
+    try: resource.setrlimit(resource.RLIMIT_AS, (int(gb * 2**30), int(gb * 2**30)))
+    except Exception: pass
 
 def metrics(el, UB, anchored=True):
     """Per-unit-pressure (1 mmHg, uniform) convergence metrics, E = 3 kPa."""
@@ -64,8 +68,8 @@ def status_writer(sd, tag, info):
         json.dump(info, open(path + ".tmp", "w")); os.replace(path + ".tmp", path)
     return w
 
-def cmd_solve(a):
-    sd = os.path.join(a.out, "hires"); os.makedirs(sd, exist_ok=True); setup_core(a.out)
+def cmd_solve1(a):
+    limit_address_space(); sd = os.path.join(a.out, "hires"); os.makedirs(sd, exist_ok=True); setup_core(a.out)
     for lev in a.levels:
         tag = EL.level_tag(lev); npz = EL.cache_path(a.out, lev, NU)
         info = dict(level=lev, tag=tag, state="starting", pid=os.getpid(), t_start=time.time(), ncases=2 * len(EL.KNOTS), case_done_t={})
@@ -79,6 +83,21 @@ def cmd_solve(a):
             log("LEVEL DONE", lev, "peak RSS %.1f GB" % rss_gb()); del el, UB
         except Exception as e:
             info["state"] = "failed: %r" % e; w(); raise
+
+MEM_LIMIT_GB = 9.5      # the session shares one ~15 GB limit with other work: never start a level projected above this
+
+def cmd_solve(a):
+    """levels sequentially, each in a fresh subprocess (accurate per-level peak RSS, memory returned between levels);
+    a level whose projected peak RSS (from the finished levels, GB per free node) exceeds MEM_LIMIT_GB is skipped."""
+    import subprocess; sd = os.path.join(a.out, "hires"); os.makedirs(sd, exist_ok=True); setup_core(a.out)
+    for lev in a.levels:
+        tag = EL.level_tag(lev); done = [json.load(open(f)) for f in glob.glob(os.path.join(sd, "metrics_*.json"))]
+        per = max([m["rss_gb"] / m["nfree"] for m in done if "rss_gb" in m] or [0.0]); nfree = EL.Elastic(lev, NU, assemble=False).nfree
+        proj = 1.1 * per * nfree
+        if proj > MEM_LIMIT_GB: log("SKIPPING level %s: projected peak RSS %.1f GB > limit %.1f GB (%.2f GB per 1e6 free nodes measured)" % (lev, proj, MEM_LIMIT_GB, per * 1e6)); continue
+        log("level %s: nfree %d, projected peak RSS %.1f GB" % (lev, nfree, proj))
+        r = subprocess.run([sys.executable, "-u", os.path.abspath(__file__), "solve1", "--out", a.out, "--tol", str(a.tol), lev])
+        if r.returncode: log("level %s FAILED (exit %d); stopping the ladder" % (lev, r.returncode)); break
 
 def cmd_metrics(a):
     sd = os.path.join(a.out, "hires"); os.makedirs(sd, exist_ok=True); setup_core(a.out)
@@ -110,7 +129,7 @@ def cmd_report(a):
     sd = os.path.join(a.out, "hires"); ms = [json.load(open(f)) for f in glob.glob(os.path.join(sd, "metrics_*.json"))]
     ms.sort(key=lambda m: -m["h"]); hs = [m["h"] for m in ms]; names = [m["level"] for m in ms]
     L = ["# Gel elasticity: grid-convergence ladder (nu = %.3f, E = 3 kPa, unit load = 1 mmHg uniform along the lumens)\n" % NU,
-         "Levels: hX = uniform X mm cells; gX = graded grid, X mm cells around the lumens (windows: x +-2.6 mm about the lumen axes, |y| < YT+1.2, z +-3.3 mm about the lumen axis; growth 20 %/cell to 0.4 mm). Lumen = 1.8 mm circle, staircase wall at each level. Richardson column: f(h) = f* + c h^p through the 3 finest levels (h = finest cell size), only when monotone.\n",
+         "Levels: hX = uniform X mm cells; gX = graded grid, X mm cells around the lumens (fine window: x +-%.1f mm beyond the lumen axes, |y| < YT+%.1f, z +-%.1f mm about the lumen axis; cell size grows as h + %.2f x distance, capped at 0.4 mm)" % (EL.WIN[0], EL.WIN[1], EL.WIN[2], EL.GROW) + ". Lumen = 1.8 mm circle, staircase wall at each level. Richardson column: f(h) = f* + c h^p through the 3 finest levels (h = finest cell size), only when monotone.\n",
          "| quantity | " + " | ".join("%s (nel %.2gM)" % (m["level"], m["nel"] / 1e6) for m in ms) + " | Richardson f* (p) |", "|---|" + "---|" * (len(ms) + 1)]
     series = {}
     for r in ROWS:
@@ -142,5 +161,5 @@ def cmd_report(a):
     fig.savefig(os.path.join(a.out, "hires_convergence.png"), dpi=110)
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["solve", "metrics", "report"]); ap.add_argument("--out", required=True); ap.add_argument("--tol", type=float, default=1e-7)
-    ap.add_argument("levels", nargs="*"); a = ap.parse_args(); {"solve": cmd_solve, "metrics": cmd_metrics, "report": cmd_report}[a.cmd](a)
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["solve", "solve1", "metrics", "report"]); ap.add_argument("--out", required=True); ap.add_argument("--tol", type=float, default=1e-7)
+    ap.add_argument("levels", nargs="*"); a = ap.parse_args(); {"solve": cmd_solve, "solve1": cmd_solve1, "metrics": cmd_metrics, "report": cmd_report}[a.cmd](a)
