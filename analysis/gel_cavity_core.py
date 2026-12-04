@@ -13,7 +13,7 @@ PHYSICS (what is anchored to what -- see `anchors()` for the printed table)
   * Pulse AMPLITUDE along the path A(s) [mmHg peak-to-peak]:
       - rigid plastic carries the amplitude unchanged; all attenuation happens in the two
         compliant gel-lumen spans (device is << a wavelength, so no phase lag is modelled)
-      - the three taps pin the plastic segments: inlet 9.26, U-bend 1.90, outlet 1.33 (MEASURED)
+      - the three taps pin the plastic segments: inlet 9.26, U-bend 1.90, outlet 1.33 (MEASURED; now replaced by the beat-averaged MPRLS data, see SENS)
       - the SHAPE of the trans-gel difference A_art - A_ven along the gel span is the
         imaging per-organoid profile (gold standard; pooled reps, made monotone), i.e.
         A_art(f) = A_mid + (A_in - A_mid) d(f),  A_ven(f) = A_mid - (A_mid - A_out) d(f)
@@ -41,6 +41,14 @@ from skimage import measure
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gel_pressure_sim import (TAP_IN, TAP_MID, TAP_OUT, GRAD_MEAN_MMHG, GRAD_P2P_MMHG,
                               F0_PULSE, IMG_POOL, IMG_REP2, MMHG)
+# ---- MEASURED sensor data (MPRLS, beat-averaged over ~440 cycles; replaces the figure-derived 9.26/1.90/1.33 and 1.68 Hz) ----
+SENSOR_CSV = os.environ.get("SENSOR_CSV", "/tmp/claude-0/-home-user-microscopy-pipeline/5a2c4c1a-7895-52df-afe5-098ca27a261b/scratchpad/mprls/mprls_pressure/results/br_figure/br_pulse_gradient_data.csv")
+_sd = np.genfromtxt(SENSOR_CSV, delimiter=",", names=True)
+SENS = {k: _sd[k] for k in _sd.dtype.names}
+F0_PULSE = 1.0 / (float(SENS["time_ms"][-1] + (SENS["time_ms"][1] - SENS["time_ms"][0])) * 1e-3)      # 1.758 Hz (period 569 ms)
+TAP_IN, TAP_MID, TAP_OUT = [float(np.ptp(SENS[k + "_mean"])) for k in ("input", "midpoint", "output")]   # p-p of the beat average
+TAP_MEAN = {k: float(SENS[k + "_mean"].mean()) for k in ("input", "midpoint", "output")}
+GRAD_MEAN_MMHG = float(SENS["gradient_mean"].mean()); GRAD_P2P_MMHG = float(np.ptp(SENS["gradient_mean"]))
 
 STL = os.environ.get("BIOREACTOR_STL",
                      "/root/.claude/uploads/5a2c4c1a-7895-52df-afe5-098ca27a261b/0ca7f0ef-V_2.1_Two_Channel_U_Bend_2.stl")
@@ -62,12 +70,14 @@ T0 = time.time()
 def log(*a): print("[%6.1fs]" % (time.time() - T0), *a, flush=True)
 
 # ───────────────────────── waveform ─────────────────────────
+_WNH = 8                                          # harmonics kept (4 f0 low-pass in the data analysis; 8 f0 here)
+def _smooth_unit(x):
+    c = np.fft.rfft(x); c[_WNH + 1:] = 0; y = np.fft.irfft(c, len(x)); return (y - y.min()) / (y.max() - y.min())
+_WIN = _smooth_unit(SENS["input_mean"]); _WX = np.arange(len(_WIN)) / len(_WIN)
 def waveform(ph):
-    """Pump pulse over one cycle, normalised 0..1 (same form as the earlier analyses)."""
+    """MEASURED input pressure pulse (beat-averaged, min-aligned), harmonic-smoothed, normalised 0..1 (phase 0 = minimum)."""
     ph = np.asarray(ph, float) % 1.0
-    f = lambda p: np.exp(-((p - 0.26) / 0.13) ** 2) - 0.18 * np.exp(-((p - 0.6) / 0.2) ** 2)
-    pp = np.linspace(0, 1, 2000, endpoint=False); r = f(pp)
-    return (f(ph) - r.min()) / (r.max() - r.min())
+    return np.interp(ph, np.r_[_WX, 1.0], np.r_[_WIN, _WIN[0]])
 _pp = np.linspace(0, 1, 2000, endpoint=False)
 W_MEAN = float(waveform(_pp).mean())
 PH_PEAK = float(_pp[np.argmax(waveform(_pp))])
@@ -230,6 +240,12 @@ def _path_tables():
     A = np.where(in_bend, TAP_MID, np.where(side_art, np.where(ingel, Aart, np.where(up, TAP_IN, TAP_MID)),
                                             np.where(ingel, Aven, np.where(up, TAP_OUT, TAP_MID))))
     M.s_A = A
+    # static levels from the MEASURED tap means: mean_k = A_k * W_MEAN + B_k  ->  B_k (offset not explained by the pulse), gauge = outlet diastolic
+    Bk = {k: TAP_MEAN[k] - a_ * W_MEAN for k, a_ in (("input", TAP_IN), ("midpoint", TAP_MID), ("output", TAP_OUT))}
+    Bin, Bmid, Bout = Bk["input"] - Bk["output"], Bk["midpoint"] - Bk["output"], 0.0
+    Bart = Bmid + (Bin - Bmid) * d; Bven = Bmid - (Bmid - Bout) * d
+    M.s_B = np.where(in_bend, Bmid, np.where(side_art, np.where(ingel, Bart, np.where(up, Bin, Bmid)), np.where(ingel, Bven, np.where(up, Bout, Bmid))))
+    M.Bk = Bk
     r = A / TAP_IN                                              # pulsatility retained (ASSUMED same for flow)
     M.s_r = r
     ds = 0.05e-3
@@ -260,7 +276,7 @@ def shape_fun(amps):
 def lumen_state(ph, s=None, elastic=True):
     """dict of path quantities at phase ph (scalar) on s-grid: p [mmHg], Q [m3/s], D [mm], U [m/s], Re."""
     w = float(waveform(ph)); s_ = M.s
-    p = M.s_A * w + M.s_v0 + (w - W_MEAN) * M.s_v1
+    p = M.s_A * w + M.s_v0 + M.s_B + (w - W_MEAN) * M.s_v1
     Q = Q_MEAN + M.g_amp * M.s_r * (w - W_MEAN)
     D = M.s_D * (1 + (BETA * M.s_r * w if elastic else 0) * M.s_gel)
     U = Q / (np.pi * (D * 1e-3) ** 2 / 4)
@@ -336,7 +352,7 @@ def wall_flux(pg):
 def _solve():
     L = _laplace_system(); sd = L["sd"]
     M.PHI = []; M.GRAD = []
-    for name, tab in (("A", M.s_A), ("v0", M.s_v0), ("v1", M.s_v1)):
+    for name, tab in (("A", M.s_A), ("v0", M.s_v0 + M.s_B), ("v1", M.s_v1)):
         Ff, g = laplace_field(np.interp(sd, M.s, tab), name); M.PHI.append(Ff); M.GRAD.append(g)
     M.PHI = np.stack(M.PHI); M.GRAD = np.stack(M.GRAD)
     w = 1.0; pg = M.PHI[0] * w + M.PHI[1] + (w - W_MEAN) * M.PHI[2]
@@ -373,7 +389,7 @@ def build(cache_dir=None):
         for k in z.files: setattr(M, k, z[k])
         M.Dy = M.Dy.item(); M.seep_flux = M.seep_flux.item()
         for k in ("XC", "RB", "D_UB", "YC", "YTIP_A", "YTIP_V"): setattr(M, k, float(getattr(M, k)))
-        _path_tables(); log("loaded cache", path)
+        _path_tables(); _solve(); log("loaded cache (geometry); gel Laplace re-solved for the current anchoring", path)
     else:
         _voxelise(); _fluid(); _path_tables(); _solve()
         if path:
