@@ -116,13 +116,13 @@ def ndi_erode(m, n):
     from scipy import ndimage as ndi
     return ndi.binary_erosion(m, iterations=max(1, n)) if n < 6 else (ndi.uniform_filter(m.astype(np.float32), 2 * n + 1) > 0.999)
 
-def lumen_arrows(ax, vis, ph, s_list, length=3.2, color="white"):
+def lumen_arrows(ax, vis, ph, s_list, length=3.2, color="white", k=1.0):
     st = C.lumen_state(ph, s=np.array(s_list)); sg = np.sign(st["Q"])
     a = path_xyz(np.array(s_list) - sg * length / 2); b = path_xyz(np.array(s_list) + sg * length / 2)
     p0, p1 = C.project(vis, a), C.project(vis, b)
     for u, v in zip(p0, p1):
-        ax.annotate("", xy=v, xytext=u, arrowprops=dict(arrowstyle="-|>,head_width=0.28,head_length=0.55", color=color, lw=1.6, shrinkA=0, shrinkB=0,
-                                                         path_effects=[pe.Stroke(linewidth=3.2, foreground="0.15"), pe.Normal()]), zorder=6)
+        ax.annotate("", xy=v, xytext=u, arrowprops=dict(arrowstyle="-|>,head_width=%.2f,head_length=%.2f" % (0.28 * k, 0.55 * k), color=color, lw=1.6 * k, shrinkA=0, shrinkB=0,
+                                                         path_effects=[pe.Stroke(linewidth=3.2 * k, foreground="0.15"), pe.Normal()]), zorder=6)
 import matplotlib.patheffects as pe
 
 def s_marks():
@@ -162,27 +162,27 @@ def fig_pressure():
 
 def fig_flow():
     V = views(); ph = PH_PEAK; a = C.anchors()
-    fig = plt.figure(figsize=(21, 12.6), facecolor="white")
-    gs = fig.add_gridspec(2, 2, left=0.01, right=0.93, top=0.875, bottom=0.02, wspace=0.03, hspace=0.09, width_ratios=[1.45, 1])
+    fig = plt.figure(figsize=(21, 11.6), facecolor="white")
+    gs = fig.add_gridspec(2, 2, left=0.01, right=0.89, top=0.865, bottom=0.02, wspace=0.03, hspace=0.11, width_ratios=[1.45, 1], height_ratios=[1.12, 1])
     # A: z-cut top-down
-    img, vis = render("f", ph, "fA", W=1500, Hh=900, ss=3, **V["zcut_top"]); ax = fig.add_subplot(gs[0, 0])
+    img, vis = render("f", ph, "fA", W=1500, Hh=800, ss=3, **V["zcut_top"]); ax = fig.add_subplot(gs[0, 0])
     panel(ax, img, "A  Cut at lumen-axis height (z = %.1f mm), top-down: perfusate round the U-bend; seepage in the gel" % M.ZL)
     gel_arrows(ax, vis, 2, M.ZL, ph, spacing=2.4, length=1.5); lumen_arrows(ax, vis, ph, s_marks())
-    txt(ax, vis, [M.LUM["art"]["x"], 31, M.ZL], "IN", dx=30, color="k", weight="bold"); txt(ax, vis, [M.LUM["ven"]["x"], 25.5, M.ZL], "OUT", dx=36, color="k", weight="bold")
+    txt(ax, vis, [M.LUM["art"]["x"], 31, M.ZL], "IN", dx=62, color="k", weight="bold", fontsize=11); txt(ax, vis, [M.LUM["ven"]["x"], 25.5, M.ZL], "OUT", dx=70, color="k", weight="bold", fontsize=11)
     # B: y=3 section
-    img, vis = render("f", ph, "fB", W=1050, Hh=900, ss=3, **V["ycut"]); ax = fig.add_subplot(gs[0, 1])
+    img, vis = render("f", ph, "fB", W=1035, Hh=800, ss=3, **V["ycut"]); ax = fig.add_subplot(gs[0, 1])
     panel(ax, img, "B  Cross-section at y = 3 mm: seepage arterial → venous lumen and up to the free surface")
     gel_arrows(ax, vis, 1, 3.0, ph, spacing=1.7, length=1.05)
     for nm, sym in (("art", "⊙ toward viewer"), ("ven", "⊗ away")):
-        txt(ax, vis, [M.LUM[nm]["x"], 3, M.ZL], nm + "erial lumen\n" + sym if nm == "art" else "venous lumen\n" + sym, dy=70, fontsize=9.5)
+        txt(ax, vis, [M.LUM[nm]["x"], 3, M.ZL], nm + "erial lumen\n" + sym if nm == "art" else "venous lumen\n" + sym, dy=135, fontsize=10)
     # C: x-cut side view
-    img, vis = render("f", ph, "fC", W=1500, Hh=700, ss=3, **V["xcut_side"]); ax = fig.add_subplot(gs[1, 0])
+    img, vis = render("f", ph, "fC", W=1500, Hh=715, ss=3, **V["xcut_side"]); ax = fig.add_subplot(gs[1, 0])
     panel(ax, img, "C  Lengthwise section through the arterial lumen (x = %.1f mm), side-on: inlet at left" % M.LUM["art"]["x"])
     gel_arrows(ax, vis, 0, M.LUM["art"]["x"], ph, spacing=2.2, length=1.4); lumen_arrows(ax, vis, ph, [6, 16, 27, 38, 52])
     # D: quarter cut
-    img, vis = render("f", ph, "fD", W=1050, Hh=700, ss=3, **V["quarter"]); ax = fig.add_subplot(gs[1, 1])
+    img, vis = render("f", ph, "fD", W=1035, Hh=715, ss=3, **V["quarter"]); ax = fig.add_subplot(gs[1, 1])
     panel(ax, img, "D  Quarter cut-away for orientation (same colour scale)")
-    cb = cbar(fig, fig.add_axes([0.942, 0.12, 0.011, 0.68]), "f")
+    cb = cbar(fig, fig.add_axes([0.957, 0.10, 0.011, 0.70]), "f")
     cb.ax.text(-0.6, 0.125, "imaged gel (solid) motion\n0.10–0.15 mm/s, poroelastic\n(not a fluid flux)", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5)
     cb.ax.text(-0.6, 30, "perfusate in\nlumens/tubes", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5, color="#0b4d1c")
     cb.ax.text(-0.6, 8e-6, "gel Darcy\nseepage", transform=cb.ax.get_yaxis_transform(), ha="right", va="center", fontsize=8.5, color="#2e7d32")
@@ -207,13 +207,12 @@ def fig_reynolds():
     panel(ax, img, "A  Reynolds number inside the flow path at peak systole (cut at lumen-axis height, top-down; gel shown uncoloured)")
     lumen_arrows(ax, vis, ph, s_marks(), length=2.6)
     LA, LB = M.seg_bounds["LA"], M.seg_bounds["LB"]
-    lab = [(0, 10.0, -1), (1, 17.0, -1), (2, 34.0, -1), (3, LA + LB / 2, 0), (4, LA + LB + 44, 1), (5, M.S_TOT - 10, 1)]
+    lab = [(0, 2.0, -150), (1, 13.0, -105), (2, 33.0, -62), (3, LA + LB / 2, 0), (4, LA + LB + 33, 62), (5, M.S_TOT - 9, 105)]
     for i, s0, side in lab:
         r = a["rows"][i]; P = path_xyz(np.array(s0))
         t = "%s  Ø%.2f mm\nRe mean %.0f / peak %.0f" % (r["seg"], r["D"], r["Remean"], r["Repeak"])
-        if i == 0: txt(ax, vis, P, t, dy=-135, fontsize=9.5)
-        elif i == 3: txt(ax, vis, P, t, dx=-10, dy=-150, fontsize=9.5)
-        else: txt(ax, vis, P, t, dy=-70 if side < 0 else 70, fontsize=9.5)
+        if i == 3: txt(ax, vis, P, t, dx=-10, dy=-150, fontsize=9.5)
+        else: txt(ax, vis, P, t, dy=side, fontsize=9.5)
     img, vis = render("r", ph, "rB", W=760, Hh=820, ss=3, **V["xcut"]); ax = fig.add_subplot(gs[0, 2])
     panel(ax, img, "B  Lengthwise cut along the arterial lumen")
     cbar(fig, fig.add_axes([0.952, 0.42, 0.010, 0.42]), "r")
@@ -238,30 +237,30 @@ def fig_reynolds():
 PHASES = [0.0, 0.14, PH_PEAK, 0.36, 0.50, 0.75]
 def fig_timeseries():
     V = views(); PW, PH_ = 640, 330
-    fig = plt.figure(figsize=(22, 13.2), facecolor="white")
-    gs = fig.add_gridspec(4, 6, left=0.045, right=0.985, top=0.925, bottom=0.075, wspace=0.03, hspace=0.12, height_ratios=[0.55, 1, 1, 1])
+    fig = plt.figure(figsize=(22, 10.4), facecolor="white")
+    gs = fig.add_gridspec(4, 6, left=0.045, right=0.985, top=0.905, bottom=0.085, wspace=0.03, hspace=0.16, height_ratios=[0.62, 1, 1, 1])
     axw = fig.add_subplot(gs[0, 1:5]); pp = np.linspace(0, 1, 400)
     st0 = [C.lumen_state(p, s=np.array([0.0])) for p in pp]
     axw.plot(pp, [TAP_IN * C.waveform(p) for p in pp], color="#08519c", lw=2, label="inlet pulse pressure (mmHg; 9.26 p-p MEASURED)")
     axw.plot(pp, [s["Q"][0] / C.Q_MEAN for s in st0], color="#238b45", lw=2, label="inlet flow / mean (mean, ×5 peak MEASURED; shape ASSUMED)")
     axw.axhline(0, color="k", lw=0.5)
-    for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p, 9.9, "%d" % (i + 1), ha="center", fontsize=10, weight="bold")
-    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 11); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=9, loc="upper right"); axw.grid(alpha=0.25)
+    for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, 10.6, "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
+    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 12.5); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=9, loc="upper right"); axw.grid(alpha=0.25)
     names = {"p": "PRESSURE", "f": "FLOW SPEED (log)", "r": "REYNOLDS"}
     for r, q in enumerate("pfr"):
         for c, ph in enumerate(PHASES):
             img, vis = render(q, ph, "ts", W=PW, Hh=PH_, ss=3, **V["zcut_top"])
             ax = fig.add_subplot(gs[r + 1, c]); panel(ax, img, "")
-            if q != "p": lumen_arrows(ax, vis, ph, [16, 38, M.seg_bounds["LA"] + M.seg_bounds["LB"] / 2, M.S_TOT - 49, M.S_TOT - 16], length=3.0)
+            if q != "p": lumen_arrows(ax, vis, ph, [16, 38, M.seg_bounds["LA"] + M.seg_bounds["LB"] / 2, M.S_TOT - 49, M.S_TOT - 16], length=3.4, k=0.6)
             st = C.lumen_state(ph, s=np.array([0.0, 34.0]))
             info = {"p": "inlet %.2f mmHg" % st["p"][0], "f": "art. gel lumen %+.1f cm/s" % (st["U"][1] * 100), "r": "art. gel lumen Re %.0f" % st["Re"][1]}[q]
             ax.set_title(("%d   phase %.2f  (t = %.0f ms)      " % (c + 1, ph, 1e3 * ph / C.F0_PULSE) if r == 0 else "") + info, fontsize=10, loc="left", pad=3)
             if c == 0: ax.set_ylabel(names[q], fontsize=12, weight="bold")
         log("timeseries row", q)
     for r, q in enumerate("pfr"):
-        cax = fig.add_axes([0.045 + 0.32 * r, 0.035, 0.27, 0.011]); cb = cbar(fig, cax, q, orientation="horizontal"); cb.set_label(LABEL[q], fontsize=9)
+        cax = fig.add_axes([0.045 + 0.32 * r, 0.045, 0.27, 0.013]); cb = cbar(fig, cax, q, orientation="horizontal"); cb.set_label(LABEL[q], fontsize=9)
     fig.text(0.01, 0.99, "One pump cycle — pressure, flow speed and Reynolds number at six phases (cut at lumen-axis height, top-down; fixed colour scales)", fontsize=16, va="top", weight="bold")
-    fig.text(0.01, 0.962, "Inlet at top right, U-bend at left, outlet at bottom right. Pulse amplitude is lost along the two gel-lumen spans (compliance), not by viscous drop; gel seepage direction follows the instantaneous pressure gradient.", fontsize=10, va="top", color="0.25")
+    fig.text(0.01, 0.955, "Inlet at top right, U-bend at left, outlet at bottom right. Pulse amplitude is lost along the two gel-lumen spans (compliance), not by viscous drop; gel seepage direction follows the instantaneous pressure gradient.", fontsize=10, va="top", color="0.25")
     fig.savefig(f"{OUT}/final_timeseries.png", dpi=100); plt.close(fig); log("wrote final_timeseries.png")
 
 def gifs(nf=30):
