@@ -58,7 +58,7 @@ def status_writer(sd, tag, info):
     path = os.path.join(sd, "status_%s.json" % tag)
     def w(ci=None, it=None, r=None, done=False):
         if ci is not None:
-            info.update(case=ci, it=it, res=float(r)); 
+            info.update(case=ci, it=it, res=float(r), state="solving" if info.get("state") in ("assembling", "solving") else info.get("state"))
             if done: info.setdefault("case_done_t", {})[str(ci)] = time.time()
         info["t_update"] = time.time(); info["rss_gb"] = rss_gb()
         json.dump(info, open(path + ".tmp", "w")); os.replace(path + ".tmp", path)

@@ -78,6 +78,12 @@ def experiments():
     ex["tubeDq_mid"] = (["E", "Ltube", "Da", "Dv", "qs"], [dict(E=3, Ltube=l, Da=1.5, Dv=1.5, qs=1.0) for l in (0.3, 1.5)], dict(tube=True, **TUBES["mid"]))
     ex["tubeDin_mid"] = (["E", "Ltube", "Da", "Dv", "Cin"], [dict(E=3, Ltube=l, Da=1.5, Dv=1.5, Cin=c) for l in (0.3, 1.5) for c in (1.0, 10.0)], dict(tube=True, **TUBES["mid"]))
     ex["tubeD_noin_E3"] = (["Ltube", "Da", "Dv"], [dict(Ltube=l, Da=1.5, Dv=1.5) for l in (0.3, 1.5)], dict(tube=True, E=3.0, **TUBES["mid"]))
+    # profile in tube length (luer-barb end restriction Rterm = 0.14 mmHg s/mL ESTIMATE: ~2.4 mm bore x 15 mm), and Q scan
+    for Lt in (0.1, 0.3, 0.6, 1.0, 1.5, 2.5, 4.0):
+        ex["prof_%g" % Lt] = (["E", "Da", "Dv"], [dict(E=3, Da=1.5, Dv=1.5), dict(E=5, Da=1.0, Dv=1.0)], dict(tube=True, Ltube=Lt, Rterm=0.14, **TUBES["mid"]))
+        ex["profC_%g" % Lt] = (["E", "Da", "Dv", "Cin"], [dict(E=3, Da=1.5, Dv=1.5, Cin=3.0), dict(E=5, Da=1.0, Dv=1.0, Cin=10.0)], dict(tube=True, Ltube=Lt, Rterm=0.14, **TUBES["mid"]))
+    for q in (0.33, 0.67, 1.67, 3.33):
+        ex["qs_%g" % q] = (["E", "Ltube", "Da", "Dv"], [dict(E=3, Ltube=l, Da=1.5, Dv=1.5) for l in (0.3, 1.5)], dict(tube=True, Rterm=0.14, qs=q, **TUBES["mid"]))
     return ex
 if __name__ == "__main__":
     key = sys.argv[2]; names, init, fixed = experiments()[key]; fixed = dict(fixed)
