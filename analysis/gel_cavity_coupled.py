@@ -78,7 +78,7 @@ class Line:
             fa = (self.D[np.minimum(np.arange(N + 1), N - 1)] / (C.D_GEL_LUMEN * 1e-3)) ** 2
             csc = fa
         Qm_ = C.Q_MEAN if Qm is None else Qm
-        qt = Qm_ + qscale * M.g_amp * (Qm_ / C.Q_MEAN if False else 1.0) * (C.waveform(PH) - C.W_MEAN)
+        qt = Qm_ + qscale * M.g_amp * (C.waveform(PH) - C.W_MEAN)
         qin_h = np.fft.rfft(qt) / K
         La = (self.gel_seg & self.art_seg); Lv = (self.gel_seg & ~self.art_seg)
         Rex = np.where(La, R_art / self.ds[La].sum(), 0) + np.where(Lv, R_ven / self.ds[Lv].sum(), 0)

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Gel deformation driven by the anchored lumen pressures (3D linear elasticity, gel_cavity_elastic.py).
 
-    python analysis/gel_cavity_deform.py --out OUTDIR [numbers deformation timeseries gif]
+    python analysis/gel_cavity_deform.py --out OUTDIR [--level auto|h0.4|h0.2|g0.1 ...] [numbers deformation timeseries gif]
+
+--level: elastic grid level (see gel_cavity_elastic.parse_level); default "auto" = the finest level whose basis npz exists in OUTDIR.
 
 Pressure on the molded lumen walls = anchored p(s,t) at the elastic knots; displacement is measured relative to the
 DIASTOLIC (phase 0, minimum-pressure) state.  Linear gel, nu fixed (0.499), so u scales as 1/E exactly.
@@ -23,17 +25,26 @@ from gel_cavity_core import M, log, MMHG, PH_PEAK
 
 NU = 0.499; E0 = 3.0e3; K = 240
 CM_D = S.trunc("Oranges"); FLU_RGB = np.array([0.86, 0.84, 0.80])
-OUT = "."; ST = {}
+OUT = "."; ST = {}; LEVEL = "h0.4"
+
+def finest_level(out):
+    """finest finished elastic level in `out` (smallest finest-cell size)."""
+    import glob, re
+    best = None
+    for f in glob.glob(os.path.join(out, "gel_elastic_[hg]*_nu%04d.npz" % round(NU * 1000))):
+        m = re.search(r"gel_elastic_([hg])(\d+)_nu", f)
+        if m: h = int(m.group(2)) / (100.0 if m.group(1) == "h" else 1000.0); best = min(best, (h, m.group(1))) if best else (h, m.group(1))
+    return "%s%g" % (best[1], best[0]) if best else "h0.4"
 
 def setup():
     if ST: return
-    el, UB = EL.basis(0.4, NU, OUT); ST.update(el=el, UB=UB)
+    el, UB = EL.basis(LEVEL, NU, OUT); ST.update(el=el, UB=UB); log("elastic level", LEVEL, el.GEL.shape, "%d elements" % el.nel)
     LA, LB = M.seg_bounds["LA"], M.seg_bounds["LB"]; yk = -M.YT + EL.KNOTS * 2 * M.YT
     ST["ks"] = {"art": M.YTIP_A - yk, "ven": LA + LB + (yk - M.YC)}
     ST["ph"] = np.arange(K) / K
     kp = {l: np.stack([C.lumen_state(p, s=ST["ks"][l])["p"] for p in ST["ph"]]) for l in ("art", "ven")}      # mmHg [K, 6]
     ST["dp"] = {l: (kp[l] - kp[l][0]) * MMHG for l in kp}                                                       # Pa, rel. to diastole
-    ST["A0"] = np.pi * (C.RL * 1e-3) ** 2; ST["hm"] = el.h * 1e-3
+    ST["A0"] = np.pi * (C.RL * 1e-3) ** 2; ST["dy"] = el.dy * 1e-3
     ST["dAb"] = {src: {lum: np.stack([el.lumen_dA(u.astype(float))[lum] for u in UB[src]]) for lum in ("art", "ven")} for src in UB}
 
 def field(ph, E=E0):
@@ -45,12 +56,20 @@ def field(ph, E=E0):
 
 def at(U, P): return ST["el"].at(U, P)
 
+def section_grid(axis, val, ur, vr, step=0.05):
+    """fine regular grid on an axis-aligned plane: (u-grid, v-grid, gel mask from the exact STL section raster)."""
+    u0, v0, res, cls = C.cap_texture(axis, val)
+    gu = np.arange(ur[0], ur[1], step) + step / 2; gv = np.arange(vr[0], vr[1], step) + step / 2
+    U_, V_ = np.meshgrid(gu, gv, indexing="ij")
+    iu = np.clip(np.round((U_ - u0) / res).astype(int), 0, cls.shape[0] - 1); iv = np.clip(np.round((V_ - v0) / res).astype(int), 0, cls.shape[1] - 1)
+    return U_.T, V_.T, (cls[iu, iv] == 2).T
+
 def dilation_pp(E=E0):
     """lumen diameter change p-p along each lumen (fraction), y grid; and stored volume per pulse (m3)."""
     el = ST["el"]; out = {}; V = np.zeros(K)
     for lum in ("art", "ven"):
         dA = (ST["dp"]["art"] @ ST["dAb"]["art"][lum] + ST["dp"]["ven"] @ ST["dAb"]["ven"][lum]) * (EL.E_REF / E)      # [K, ny] m^2 (area gain)
-        out[lum] = (dA.max(0) - dA.min(0)) / (2 * ST["A0"]); V += dA.sum(1) * ST["hm"]
+        out[lum] = (dA.max(0) - dA.min(0)) / (2 * ST["A0"]); V += dA @ ST["dy"]
     return out, float(V.max() - V.min()), V
 
 def organoid_motion(E=E0, zs=(5.5, 7.0)):
@@ -73,7 +92,7 @@ def numbers():
         U = field(ST["ph"][ip], E); mag = np.linalg.norm(U, axis=-1); uz, m = el.top_heave(U); ev = el.strain_vm(U)
         om = organoid_motion(E)
         print("E=%g: dilation p-p %% art mean/max %.2f/%.2f  ven %.2f/%.2f | stored %.2f uL | max|u| %.1f um, heave max %.1f um (%.2f uL) | strain vm p99 %.4f max %.4f"
-              % (E, 100 * d["art"][span].mean(), 100 * d["art"][span].max(), 100 * d["ven"][span].mean(), 100 * d["ven"][span].max(), V * 1e9, mag[el.gel_n].max() * 1e6, uz[m].max() * 1e6, uz[m].sum() * ST["hm"] ** 2 * 1e9, np.percentile(ev[el.GEL], 99), ev.max()))
+              % (E, 100 * d["art"][span].mean(), 100 * d["art"][span].max(), 100 * d["ven"][span].mean(), 100 * d["ven"][span].max(), V * 1e9, mag[el.gel_n].max() * 1e6, uz[m].max() * 1e6, (uz * el.dx[:, None] * el.dy[None, :])[m].sum() * 1e-6 * 1e9, np.percentile(ev[el.GEL], 99), ev.max()))
         for z, r in om.items(): print("   organoid z=%.1f vpeak mm/s %s  u_pp um %s" % (z, np.round(r["vpk"], 3), np.round(r["upp"], 1)))
 
 
@@ -121,18 +140,12 @@ def fig_deformation():
         log("deformation panel", key)
     cbar_d(fig, fig.add_axes([0.945, 0.70, 0.011, 0.2]))
     fig.text(0.935, 0.665, "arrows: in-plane\ndirection; length\n∝ |u| (capped,\n500 µm = 1.6 mm\nA, C; 1.1 mm B)", fontsize=8, va="top")
-    # D: deformed shape of the y = 3 section
-    ax = fig.add_subplot(g2[0, 0]); jy = int(np.argmin(abs(el.yg - 3.0))); h = el.h
-    Xn = el.xg[0] - h / 2 + h * np.arange(el.nshape[0]); Zn = el.zg[0] - h / 2 + h * np.arange(el.nshape[2])
-    Un = 0.5 * (U[:, jy] + U[:, jy + 1]) * 1e3                           # mm
-    from matplotlib.collections import PolyCollection
-    ii, kk = np.where(el.GEL[:, jy, :]); quad = lambda i, k: [(i, k), (i + 1, k), (i + 1, k + 1), (i, k + 1)]
-    polys = []; col = []
-    for i, k in zip(ii, kk):
-        pts = [(Xn[a] + FX * Un[a, b, 0], Zn[b] + FX * Un[a, b, 2]) for a, b in quad(i, k)]; polys.append(pts)
-        col.append(np.mean([np.hypot(*Un[a, b, [0, 2]]) for a, b in quad(i, k)]) * 1e3)
-    pc = PolyCollection(polys, array=np.array(col), cmap=CM_D, norm=N_U, edgecolors="face", linewidths=0.3); ax.add_collection(pc)
-    ax.contour(el.xg, el.zg, el.GEL[:, jy, :].T.astype(float), levels=[0.5], colors="k", linewidths=0.9, linestyles="--")
+    # D: deformed shape of the y = 3 section (smooth: displacement interpolated trilinearly onto a 0.05 mm plane grid)
+    ax = fig.add_subplot(g2[0, 0]); gx, gz, gm = section_grid(1, 3.0, (-8.5, 8.5), (2.3, M.ZTOP + 0.0))
+    PP = np.stack([gx, np.full_like(gx, 3.0), gz], -1); Up = at(U, PP) * 1e3                       # mm
+    Xw = gx + FX * Up[..., 0]; Zw = gz + FX * Up[..., 2]; mag = np.ma.masked_where(~gm, np.hypot(Up[..., 0], Up[..., 2]) * 1e3)
+    ax.pcolormesh(Xw, Zw, mag, cmap=CM_D, norm=N_U, shading="nearest", rasterized=True)
+    ax.contour(gx, gz, gm.astype(float), levels=[0.5], colors="k", linewidths=0.9, linestyles="--")
     ax.set_xlim(-8.5, 8.5); ax.set_ylim(2.3, M.ZTOP + 1.0); ax.set_aspect("equal"); ax.set_xlabel("x (mm)"); ax.set_ylabel("z (mm)")
     ax.set_title("D  Deformed shape of the y = 3 mm section, displacement ×%d (dashed = undeformed gel)" % FX, loc="left", fontsize=11)
     ax.text(0.02, 0.03, "Gel bonded to plastic at floor/walls; free top surface heaves; the lumen gaps open", transform=ax.transAxes, fontsize=8.5, color="0.3")
@@ -146,12 +159,13 @@ def fig_deformation():
     ax.legend(fontsize=7.8, ncol=2, loc="lower left"); ax.grid(alpha=0.3, which="both"); ax.set_title("E  Lumen dilation along each lumen (linear: ∝ 1/E)", loc="left", fontsize=11)
     # F: heave
     ax = fig.add_subplot(g2[0, 2]); uz, m = el.top_heave(U); Zm = np.ma.masked_where(~m, uz * 1e6)
-    im = ax.imshow(Zm.T, origin="lower", extent=[el.xg[0] - h / 2, el.xg[-1] + h / 2, el.yg[0] - h / 2, el.yg[-1] + h / 2], cmap=CM_D, norm=Normalize(0, 150)); ax.set_aspect("equal")
+    im = ax.pcolormesh(el.xn, el.yn, Zm.T, cmap=CM_D, norm=Normalize(0, 150), shading="gouraud", rasterized=True); ax.set_aspect("equal")
     ax.set_xlabel("x (mm)"); ax.set_ylabel("y (mm)"); ax.set_title("F  Free-surface heave (µm), E = 3 kPa, top view", loc="left", fontsize=10.5)
     cb = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02, extend="max"); cb.set_label("vertical displacement of the free surface (µm)", fontsize=8.5)
-    # G: strain
-    ax = fig.add_subplot(g2[1, 0]); ev = el.strain_vm(U); Em = np.ma.masked_where(~el.GEL[:, jy, :], ev[:, jy, :])
-    im = ax.imshow(Em.T, origin="lower", extent=[el.xg[0] - h / 2, el.xg[-1] + h / 2, el.zg[0] - h / 2, el.zg[-1] + h / 2], cmap=CM_D, norm=Normalize(0, 0.3)); ax.set_aspect("equal")
+    # G: strain (element values -> nodal average -> trilinear onto the same fine plane grid)
+    ax = fig.add_subplot(g2[1, 0]); ev = el.strain_vm(U); evn = el.node_scalar(ev)
+    Em = np.ma.masked_where(~gm, el.at(evn, PP, scalar=True))
+    im = ax.pcolormesh(gx, gz, Em, cmap=CM_D, norm=Normalize(0, 0.3), shading="nearest", rasterized=True); ax.set_aspect("equal")
     ax.set_xlim(-8.5, 8.5); ax.set_ylim(2.3, M.ZTOP + 1.0); ax.set_xlabel("x (mm)"); ax.set_ylabel("z (mm)")
     ax.set_title("G  Equivalent (von Mises) strain, y = 3 mm section, E = 3 kPa", loc="left", fontsize=11)
     cb = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02, extend="max"); cb.set_label("equivalent strain (–), saturates at 0.3", fontsize=8.5)
@@ -159,7 +173,7 @@ def fig_deformation():
     # H: comparison table
     ax = fig.add_subplot(g2[1, 1:]); ax.axis("off"); ax.set_title("H  Comparison with imaging and with the damping budget", loc="left", fontsize=11)
     rows = comparison(); ax.text(0.08, 0.97, rows, transform=ax.transAxes, va="top", fontsize=9.6, family="DejaVu Sans Mono", linespacing=1.45)
-    fig.text(0.01, 0.99, "Gel deformation driven by the anchored lumen pressures — 3D linear elasticity, E = 3 kPa, ν = %.3f (undrained, near-incompressible), at peak systole" % NU, fontsize=15.5, va="top", weight="bold")
+    fig.text(0.01, 0.99, "Gel deformation driven by the anchored lumen pressures — 3D linear elasticity, E = 3 kPa, ν = %.3f (undrained, near-incompressible), at peak systole  [grid %s]" % (NU, LEVEL), fontsize=15.5, va="top", weight="bold")
     fig.text(0.01, 0.962, "COMPUTED displacement for the anchored lumen pressure p(s,t): SENSOR-ESTIMATED tap pressures + waveform, VIDEO-constrained gradient shape along the gel.  ASSUMED: E = 3 kPa (literature) as drawn, gel bonded to plastic, small strain, no drainage.\n"
              "The VIDEO-constrained stiffness from the imaged gel speed is E ≈ 10–16 kPa (table H); every field here scales exactly as 1/E (panel E and table give 1, 10 kPa and the video fit). At 3 kPa the strain is not small, so read 3 kPa as an upper bound on a linear model.", fontsize=9.4, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_deformation.png", dpi=100); plt.close(fig); log("wrote final_deformation.png")
@@ -240,6 +254,7 @@ def gif(nf=30):
     os.remove(rawp); os.remove(pal); log("wrote %s %.2f MB" % (gifp, os.path.getsize(gifp) / 1e6))
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--out", default="."); ap.add_argument("what", nargs="*", default=["numbers"]); a = ap.parse_args(); OUT = a.out
+    ap = argparse.ArgumentParser(); ap.add_argument("--out", default="."); ap.add_argument("--level", default="auto"); ap.add_argument("what", nargs="*", default=["numbers"]); a = ap.parse_args(); OUT = a.out
+    LEVEL = finest_level(OUT) if a.level == "auto" else a.level
     C.build(OUT)
     for w in a.what: {"numbers": numbers, "deformation": fig_deformation, "timeseries": fig_timeseries, "gif": gif}[w]()

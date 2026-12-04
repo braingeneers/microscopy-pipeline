@@ -58,12 +58,14 @@ def make_grid(spec):
     zn = _axis(M.ZTOP, M.FLOOR - 0.6, -1, sf(spec["wz"]))
     return xn, yn, zn
 
+WIN = (1.8, 0.4, 2.4)        # fine-window margins (mm): x beyond the lumen axes, y beyond the gel span, z about the lumen axis height
+GROW = 0.3                    # cell-size growth outside the window: h = hf + GROW * distance
 def parse_level(name):
     """'h0.3' uniform 0.3 mm;  'g0.1' graded, 0.1 mm cells around the lumens (default windows)."""
     v = float(name[1:])
     if name[0] == "h": return v
     L = M.LUM; xs = [L["art"]["x"], L["ven"]["x"]]
-    return dict(hf=v, hmax=0.4, g=0.2, wx=(min(xs) - 2.6, max(xs) + 2.6), wy=(-M.YT - 1.2, M.YT + 1.2), wz=(L["art"]["z"] - 3.3, L["art"]["z"] + 3.3))
+    return dict(hf=v, hmax=0.4, g=GROW, wx=(min(xs) - WIN[0], max(xs) + WIN[0]), wy=(-M.YT - WIN[1], M.YT + WIN[1]), wz=(L["art"]["z"] - WIN[2], L["art"]["z"] + WIN[2]))
 
 def level_tag(name):
     return "h%03d" % round(float(name[1:]) * 100) if name[0] == "h" else "g%03d" % round(float(name[1:]) * 1000)
@@ -291,10 +293,11 @@ def basis(h=0.4, nu=0.49, cache_dir=None, tag="", ckpt=None, progress=None, tol=
     el = Elastic(level if isinstance(h, str) else h, nu); ml = None; UB = {"art": [], "ven": []}
     for lum in ("art", "ven"):
         for j in range(len(KNOTS)):
+            ci = len(UB["art"]) + len(UB["ven"]); prog = (lambda q, it, r, done=False, ci=ci: progress(ci, it, r, done)) if progress else None
             part = None if ckpt is None else "%s_%s%d.npy" % (ckpt, lum, j)
             if part and os.path.exists(part): UB[lum].append(np.load(part)); log("  loaded finished load case", part); continue
             ml = ml or el.amg(); t0 = time.time()
-            u = el.solve([el.load_vector(el.knot_pressure(lum, j))], tol=tol, ml=ml, ckpt=None if ckpt is None else "%s_%s%d" % (ckpt, lum, j), progress=progress)[0].astype(np.float32)
+            u = el.solve([el.load_vector(el.knot_pressure(lum, j))], tol=tol, ml=ml, ckpt=None if ckpt is None else "%s_%s%d" % (ckpt, lum, j), progress=prog)[0].astype(np.float32)
             if part: np.save(part, u)
             UB[lum].append(u); log("  solved %s knot %d: %.0fs, %d CG its" % (lum, j, time.time() - t0, el.last_iters))
     if path: np.savez_compressed(path, art=np.stack(UB["art"]), ven=np.stack(UB["ven"]))

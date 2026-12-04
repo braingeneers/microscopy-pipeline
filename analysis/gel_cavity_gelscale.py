@@ -141,7 +141,10 @@ def fig_flow():
 OUT = "."
 def main():
     global OUT
-    ap = argparse.ArgumentParser(); ap.add_argument("--out", default="."); ap.add_argument("what", nargs="*", default=["pressure", "flow"]); a = ap.parse_args()
+    ap = argparse.ArgumentParser(); ap.add_argument("--out", default="."); ap.add_argument("--grid", type=float, default=None, help="Laplace/pressure voxel size in mm (default 0.25); sets GEL_H, own cache file")
+    ap.add_argument("what", nargs="*", default=["pressure", "flow"]); a = ap.parse_args()
+    if a.grid and abs(a.grid - C.H) > 1e-9:            # C.H is read at import: re-exec with GEL_H set
+        os.environ["GEL_H"] = str(a.grid); os.execv(sys.executable, [sys.executable] + sys.argv)
     global PKP
     OUT = a.out; C.build(OUT); PKP = float(C.lumen_state(PH_PEAK)["p"].max())
     for w in a.what: dict(pressure=fig_pressure, flow=fig_flow)[w]()

@@ -40,7 +40,7 @@ for lum in ("art", "ven"):
 for lum in ("art", "ven"):
     dA = el.lumen_dA(Uart + Uven)[lum]; m = np.abs(el.yg) < M.YT - 1.0
     A0 = np.pi * (R * 1e-3) ** 2
-    print("%s area-equivalent diameter change per mmHg, mean over span: %.2f%% of D (E=3 kPa)" % (lum, 100 * (dA[m] / (el.h * 1e-3) * MMHG / (2 * A0)).mean()))
+    print("%s area-equivalent diameter change per mmHg, mean over span: %.2f%% of D (E=3 kPa)" % (lum, 100 * (dA[m] * MMHG / (2 * A0)).mean()))
 # displacement at the organoid location and ratio to wall displacement
 yo = -M.YT + np.array(C.S_ORG) * 2 * M.YT
 for zorg in (5.5,):

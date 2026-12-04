@@ -63,7 +63,7 @@ E_GEL = 3.0e3                    # Pa, 5 % GelMA Young's modulus (Nichol 2010; V
 BETA = 0.05                      # peak fractional dilation of the gel lumen at the inlet end (ESTIMATE)
 S_ORG = (0.85, 0.62, 0.38, 0.15) # organoid positions, fraction of gel span from the U-bend end (o1 = port)
 V_TISSUE_IMG = (0.10, 0.15)      # mm/s, imaged peak gel (solid) velocity
-H = 0.25                         # gel/solid voxel (mm)
+H = float(os.environ.get("GEL_H", 0.25))   # gel/solid voxel (mm) of the Laplace/pressure model; env GEL_H or gelscale --grid to refine
 HF = 0.125                       # perfusate voxel (mm)
 RL = D_GEL_LUMEN / 2
 T0 = time.time()
@@ -379,7 +379,7 @@ def gel_seepage_at(P, ph, vector=False):
 
 # ───────────────────────── build / cache ─────────────────────────
 def build(cache_dir=None):
-    key = "gel_cavity_cache_v3.npz"
+    key = "gel_cavity_cache_v3.npz" if H == 0.25 else "gel_cavity_cache_v3_H%03d.npz" % round(H * 1000)
     path = os.path.join(cache_dir, key) if cache_dir else None
     _measure()
     log("rim z=%.2f floor z=%.2f Rin=%.2f Rout=%.2f gel top z=%.2f; lumen axes x=%.2f/%.2f z=%.2f; bores %.2f/%.2f mm; stubs end |y|=%.2f"
