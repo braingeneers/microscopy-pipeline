@@ -34,6 +34,7 @@ PROFILES = {"pooled": (1.0, 1.17, 0.54, 0.40), "rep2": (1.0, 1.48, 0.45, 0.24),
             "rep1": (1.0, 0.0513 / 0.0672, 0.0621 / 0.0672, 0.1653 / 0.0672), "rep3": (1.0, 0.0679 / 0.0422, 0.0606 / 0.0422, 0.0744 / 0.0422)}
 GFUN = {"linear": lambda f: f, "convex": lambda f: (np.exp(3 * f) - 1) / (np.exp(3) - 1), "concave": lambda f: 1 - (np.exp(3 * (1 - f)) - 1) / (np.exp(3) - 1)}
 E_LIST = (1.0, 1.5, 3.0, 5.0, 10.0)
+CHI_OK = 12.0    # accept scenarios whose tied fit has chi2 <= this (sigma 15% per organoid, 1 dof): rejects geometries that cannot reproduce the organoid profile
 XCAP = 12.0     # ASSUMED prior cap on any lumen p-p/E (mmHg per kPa): no lumen exceeds the largest sensor p-p (10.4 mmHg) at E >= 1 kPa (+ margin)
 
 # ───────────────────────── geometry constants (from the STL, via the core module) ─────────────────────────
@@ -113,7 +114,7 @@ def fit(Bm, obs, mode="norm3", tied=True, sig=None):
         return np.r_[(observable(Bm @ th, mode) / obs - 1) / sig, pen]
     best = None
     for s in _starts[tied]:
-        r = least_squares(res, s, bounds=(0, XCAP), xtol=1e-10, ftol=1e-10)
+        r = least_squares(res, np.minimum(s, XCAP - 0.1), bounds=(0, XCAP), xtol=1e-10, ftol=1e-10)
         if best is None or r.cost < best.cost: best = r
     th = theta_from_t(best.x, tied); return th, 2 * best.cost, observable(Bm @ th, mode)
 
@@ -223,13 +224,15 @@ def run(args):
                   kappa=float(rng.choice([kap["sensor_midpoint"], kap["sensor_output"], np.mean([kap["video_rep2_o1"], kap["video_rep2_o2"]]), kap["sine"]])),
                   dz=float(rng.choice([-1, -.5, 0, .5, 1.0])), dx=float(rng.choice([-.5, -.25, 0, .25, .5])), gname=str(rng.choice(["linear", "linear", "convex", "concave"])), mode=str(rng.choice(["norm3", "inplane"])))
         r = scenario_fit(bases, cache=cache, **kw); rec.append(dict(kw, **{k: float(v) for k, v in r.items() if k in ("a0", "a1", "v0", "v1", "D1", "D0", "Dmid", "in_mid", "mid_out", "C1", "C0", "chi2")}, pred=r["pred"].tolist(), obs=r["obs"].tolist()))
-        if n < N // 2:
+        if r["chi2"] <= CHI_OK:
             ru = scenario_fit(bases, cache=cache, **dict(kw, tied=False)); recu.append({k: float(v) for k, v in ru.items() if k in ("a0", "a1", "v0", "v1", "D1", "D0", "Dmid", "in_mid", "mid_out", "C1", "C0", "chi2")})
-    df = pd.DataFrame(rec); dfu = pd.DataFrame(recu)
+    dfall = pd.DataFrame(rec); df = dfall[dfall.chi2 <= CHI_OK].reset_index(drop=True); dfu = pd.DataFrame(recu); frac_ok = len(df) / len(dfall)
+    rej = dfall[dfall.chi2 > CHI_OK]; print('accepted %d/%d scenarios (chi2<=%.0f); rejected by dz:' % (len(df), len(dfall), CHI_OK), rej.dz.value_counts().to_dict(), 'by mode:', rej['mode'].value_counts().to_dict())
     q = lambda s: [float(np.percentile(s, p)) for p in (5, 16, 50, 84, 95)]
     summ = {k: q(df[k]) for k in ("D1", "Dmid", "in_mid", "mid_out", "a0", "a1", "v1", "C1")}; summ_u = {k: q(dfu[k]) for k in ("D1", "D0", "Dmid", "a0", "a1", "v0", "v1", "C0", "C1")}
     print("MC tied   (p5,16,50,84,95; mmHg per kPa):"); [print("   %-8s" % k, np.round(v, 2)) for k, v in summ.items()]
     print("MC untied (p5,16,50,84,95):"); [print("   %-8s" % k, np.round(v, 2)) for k, v in summ_u.items()]
+    thr_sens = {str(t): dict(n=int((dfall.chi2 <= t).sum()), D1=q(dfall[dfall.chi2 <= t].D1)) for t in (6, 12, 25, 1e9)}; print('threshold sensitivity of D1 quantiles:', thr_sens)
     # variance share: which scenario factor explains the spread of log D1 (R^2 of each factor, one-way)
     ld = np.log(df["D1"].clip(lower=1e-3)); share = {}
     for f in ("level", "prof", "vpk", "kappa", "dz", "dx", "gname", "mode"):
@@ -239,7 +242,7 @@ def run(args):
     # E-required (kPa) per sensor pair = sensor p-p / (video mmHg per kPa)
     Ereq = {}
     for nm, col, sv_ in (("input-output", "D1", sp["in_out"]), ("input-midpoint", "in_mid", sp["in_mid"]), ("midpoint-output", "mid_out", sp["mid_out"])):
-        e = sv_ / df[col].clip(lower=1e-3); Ereq[nm] = dict(sensor=sv_, q=q(e), video_q=q(df[col]))
+        e = sv_ / df[col].clip(lower=0.02); Ereq[nm] = dict(sensor=sv_, q=q(e), video_q=q(df[col]))
         print("E required %-16s sensor %.2f mmHg : p5/16/50/84/95 = %s kPa" % (nm, sv_, np.round(q(e), 2)))
     # table of video-implied pressures for each E
     table = {}
@@ -251,7 +254,7 @@ def run(args):
     # static pressure / pump transition: not inferable (see notes)
     out = dict(finest=finest, levels=list(bases), check=chk, kappa=kap, kappa_central=kc, sensors=sp, base_tied={k: float(v) for k, v in R0.items() if k not in ("pred", "obs", "th")}, base_pred=R0["pred"].tolist(), base_obs=R0["obs"].tolist(),
                base_untied={k: float(v) for k, v in R0u.items() if k not in ("pred", "obs", "th")}, formal=formal, sv=sv.tolist(), Vt=Vt.tolist(), sv_untied=svu.tolist(), tornado=tor, mc_tied=summ, mc_untied=summ_u, share=share, Ereq=Ereq,
-               table={str(k): v for k, v in table.items()}, have_lid=have_lid, N=N)
+               table={str(k): v for k, v in table.items()}, have_lid=have_lid, N=N, thr_sens=thr_sens, frac_ok=frac_ok, rej_dz={str(k): int(v) for k, v in rej.dz.value_counts().items()})
     json.dump(out, open(SCR + "/video_pressure_results.json", "w"), indent=1)
     make_figure(out, df, dfu, curves, f, g, bases, finest)
 
@@ -266,17 +269,17 @@ def make_figure(out, df, dfu, curves, f, g, bases, finest):
         lo, md, hi = (E * np.percentile(curves, p, axis=0) for p in (16, 50, 84)); lo5, hi95 = (E * np.percentile(curves, p, axis=0) for p in (5, 95))
         a.fill_between(y, lo5, hi95, color=col, alpha=0.22, lw=0); a.fill_between(y, lo, hi, color=col, alpha=0.45, lw=0)
         m = (y >= yo.min()) & (y <= yo.max()); a.plot(y[m], md[m], color=col, lw=2, label="video, E = %g kPa (median, 68%% / 90%% band)" % E); a.plot(y[~m], md[~m], color=col, lw=1.4, ls=":")
-    a.axvspan(yo.min(), yo.max(), color=LG, alpha=0.18, lw=0); a.text(0, a.get_ylim()[1] * 0.96, "organoid span: video-constrained", ha="center", va="top", fontsize=7.5, color=GR)
-    sp = out["sensors"]; a.scatter([g["YT"]], [sp["in_out"]], marker="D", s=46, color="white", edgecolor="k", zorder=5, label="sensor input - output p-p %.1f mmHg (sensor-estimated; input tap vibration-contaminated)" % sp["in_out"])
+    a.axvspan(yo.min(), yo.max(), color=LG, alpha=0.18, lw=0); a.text(0, 0.25, "shaded: organoid span (video-constrained)", ha="center", va="bottom", fontsize=7.5, color=GR)
+    sp = out["sensors"]; a.scatter([g["YT"]], [sp["in_out"]], marker="D", s=46, color="white", edgecolor="k", zorder=5, label="sensor input - output p-p %.1f mmHg (sensor-estimated; input tap noisy)" % sp["in_out"])
     a.scatter([g["YT"]], [sp["in_out_diff_of_pp"]], marker="d", s=24, color="k", zorder=5, label="same as p-p(in) - p-p(out) = %.1f" % sp["in_out_diff_of_pp"])
-    a.annotate("dotted = extrapolation:\nU-bend-end tie D=0 is assumed", (-g["YT"] + 0.3, 0.3), fontsize=7.5, color=GR)
-    a.set_xlabel("position along gel y (mm): U-bend end (-)  ...  inlet / port end (+)"); a.set_ylabel("arterial - venous pulse p-p (mmHg)"); a.set_title("a  Video-implied differential pressure vs gel stiffness E"); a.legend(fontsize=6.6, loc="upper left", frameon=False); a.set_ylim(bottom=0)
+    a.annotate("dotted = extrapolation; U-bend-end tie D=0 assumed", (4.2, 0.9), fontsize=7, color=GR, ha="center")
+    a.set_xlabel("position along gel y (mm): U-bend end (-)  ...  inlet / port end (+)"); a.set_ylabel("arterial - venous pulse p-p (mmHg)"); a.set_title("a  Video-implied differential pressure vs gel stiffness E"); a.legend(fontsize=6.6, loc="upper left", frameon=False); a.set_ylim(0, 14)
     # b: E required
     names = ["input-output", "input-midpoint", "midpoint-output"]; ypos = np.arange(len(names))[::-1]
     b.axvspan(1, 5, color=LG, alpha=0.35, lw=0); b.text(2.2, 2.62, "plausible 5% GelMA, weak UV: 1-5 kPa (assumed, literature)", fontsize=7, color=GR, va="bottom")
     for yy, nm in zip(ypos, names):
-        q = out["Ereq"][nm]["q"]; b.plot([q[0], q[4]], [yy, yy], color="#9ecae1", lw=6, solid_capstyle="butt"); b.plot([q[1], q[3]], [yy, yy], color="#4292c6", lw=6, solid_capstyle="butt"); b.plot([q[2]], [yy], "|", color="#08306b", ms=16, mew=2.5)
-        b.text(q[4] * 1.08, yy, "%.1f (%.1f-%.1f) kPa" % (q[2], q[1], q[3]), va="center", fontsize=7.5)
+        q = out["Ereq"][nm]["q"]; b.plot([q[0], min(q[4], 150)], [yy, yy], color="#9ecae1", lw=6, solid_capstyle="butt"); b.plot([q[1], min(q[3], 150)], [yy, yy], color="#4292c6", lw=6, solid_capstyle="butt"); b.plot([q[2]], [yy], "|", color="#08306b", ms=16, mew=2.5)
+        b.text(min(q[4], 150) * 1.08, yy, ("%.1f (%.1f-%.1f) kPa" % (q[2], q[1], q[3])) if q[3] < 300 else "median %.0f; >= %.1f kPa (68%%); upper end undetermined" % (q[2], q[1]), va="center", fontsize=7.5)
     b.set_yticks(ypos); b.set_yticklabels(["%s\nsensor %.2f mmHg p-p" % (n, out["Ereq"][n]["sensor"]) for n in names]); b.set_xscale("log"); b.set_xlim(0.8, 400); b.set_ylim(-0.6, 3.0)
     b.set_xlabel("E (kPa) required for video to equal that sensor pair (bar: 68%, light: 90%)"); b.set_title("b  Gel stiffness needed to reconcile video with each sensor pair")
     # c: measured vs fitted
@@ -290,7 +293,7 @@ def make_figure(out, df, dfu, curves, f, g, bases, finest):
     tor = out["tornado"]; items = [(k, v["D1"]) for k, v in tor.items() if k != "central"]; D0 = tor["central"]["D1"]; items.sort(key=lambda t: -abs(t[1] - D0))
     yy = np.arange(len(items))[::-1]; d.barh(yy, [v - D0 for _, v in items], left=D0, color=["#4292c6" if v >= D0 else "#9ecae1" for _, v in items], height=0.7); d.axvline(D0, color="k", lw=0.8)
     d.set_yticks(yy); d.set_yticklabels([k for k, _ in items], fontsize=7); d.set_xlabel("port-end differential D (mmHg per kPa), one factor changed at a time"); d.set_title("d  Sensitivity (central %.2f mmHg/kPa; assumed/model factors)" % D0)
-    fig.text(0.01, 0.005, "Labels: video-constrained = organoid speed/profile (0.10-0.15 mm/s peak, 3 reps) -> p/E; assumed = sinusoid/waveform kappa, depth z=5.5 mm, ordering p_art >= p_ubend >= p_ven, U-bend tie, linear decay; sensor-estimated = MPRLS beat-averaged p-p. Pulsatile only: no zero reference in video.", fontsize=6.8, color=GR)
+    fig.text(0.01, 0.005, "Labels: video-constrained = organoid speed/profile (0.10-0.15 mm/s peak, 3 reps) -> p/E; assumed = sinusoid/waveform kappa, depth z=5.5 mm, ordering p_art >= p_ubend >= p_ven, U-bend tie, linear decay; sensor-estimated = MPRLS beat-averaged p-p. Pulsatile only: no zero reference in video.".replace("; sensor-estimated", ";\nsensor-estimated"), fontsize=6.8, color=GR)
     fig.tight_layout(rect=(0, 0.02, 1, 1)); fig.savefig(SCR + "/final_video_pressure.png", dpi=170); print("wrote", SCR + "/final_video_pressure.png")
 
 # ───────────────────────── rigid-top basis (top-boundary sensitivity) ─────────────────────────
