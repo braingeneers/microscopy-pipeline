@@ -21,14 +21,15 @@ S = os.environ.get("FIG_OUT", "vol_out"); os.makedirs(S, exist_ok=True)
 TAP_IN, TAP_MID, TAP_OUT = 9.26, 1.90, 1.33
 AX, VX, RGEL, RCON = -4.4, 3.5, 0.9, 1.2
 ytop, ybot = 32.0, -33.0; UXC = (AX+VX)/2; URAD = (VX-AX)/2
-YGLO, YGHI = -15.7, 10.4; ZBOT, ZTOP, FILL = -8.0, 8.0, 0.70; ZFILL = ZBOT+FILL*(ZTOP-ZBOT)
+YGLO, YGHI = -21.0, 16.0; ZBOT, ZTOP, FILL = -8.0, 8.0, 0.70; ZFILL = ZBOT+FILL*(ZTOP-ZBOT)
+CHCX, CHCY, CHR = 0.0, -2.61, 18.72        # measured chamber circle (diameter 37.4 mm)
 Q, PEAK = 0.06e-6, 5.0
 vmean = lambda d: Q/(np.pi*d**2/4)*100.0
 nx, ny, nz = 58, 116, 40
 x = np.linspace(-20,20,nx); y = np.linspace(-36,36,ny); z = np.linspace(-9,9,nz)
 X, Y, Z = np.meshgrid(x, y, z, indexing="ij")
 ingel = (Y > YGLO) & (Y < YGHI); Rvar = np.where(ingel, RGEL, RCON)
-cham = ((X/18.5)**2 + ((Y+2.6)/15.0)**2 < 1.0) & (Z > ZBOT) & (Z < ZFILL)
+cham = (((X-CHCX)**2 + (Y-CHCY)**2) < CHR**2) & (Z > ZBOT) & (Z < ZFILL)
 lumA = (np.hypot(X-AX,Z) < Rvar) & (Y>ybot) & (Y<ytop)
 lumV = (np.hypot(X-VX,Z) < Rvar) & (Y>ybot) & (Y<ytop)
 ub = (np.hypot(np.hypot(X-UXC,Y-ytop)-URAD,Z) < RCON) & (Y>=ytop)

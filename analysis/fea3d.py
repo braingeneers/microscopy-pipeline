@@ -30,7 +30,7 @@ TAP_IN, TAP_MID, TAP_OUT = 9.26, 1.90, 1.33
 AX, VX = -4.4, 3.5                               # measured channel x (backdrop frame)
 RGEL, RCON = 0.9, 1.2                            # 1.8mm MOLDED gel lumen; 2.4mm STL connector/U-bend
 ytop, ybot = 32.0, -33.0; UXC = (AX+VX)/2; URAD = (VX-AX)/2
-YGLO, YGHI = -15.7, 10.4                         # gel-section (chamber) y-range
+YGLO, YGHI = -21.0, 16.0                         # gel-section (chamber) y-range
 ZBOT, ZTOP, FILL = -8.0, 8.0, 0.70              # chamber depth; GelMA fills 70% from the bottom
 ZFILL = ZBOT + FILL*(ZTOP-ZBOT)
 Q, PEAK = 0.06e-6, 5.0
@@ -42,7 +42,7 @@ x = np.linspace(-20, 20, nx); y = np.linspace(-36, 36, ny); z = np.linspace(-9, 
 X, Y, Z = np.meshgrid(x, y, z, indexing="ij")
 ingel = (Y > YGLO) & (Y < YGHI)                 # gel section vs connector along the path
 Rvar = np.where(ingel, RGEL, RCON)              # 1.8mm molded in gel, 2.4mm in the plastic connector
-cham = ((X/18.5)**2 + ((Y+2.6)/15.0)**2 < 1.0) & (Z > ZBOT) & (Z < ZFILL)   # GelMA slab, 70% depth
+cham = (((X-0.0)**2 + (Y-(-2.61))**2) < 18.72**2) & (Z > ZBOT) & (Z < ZFILL)   # measured chamber circle (dia 37.4mm), GelMA 70% depth
 lumA = (np.hypot(X-AX, Z) < Rvar) & (Y > ybot) & (Y < ytop)
 lumV = (np.hypot(X-VX, Z) < Rvar) & (Y > ybot) & (Y < ytop)
 ub = (np.hypot(np.hypot(X-UXC, Y-ytop)-URAD, Z) < RCON) & (Y >= ytop)
