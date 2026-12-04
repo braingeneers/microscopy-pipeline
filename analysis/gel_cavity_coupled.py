@@ -62,9 +62,24 @@ class Line:
         F = 2 * jv(1, z) / (z * jv(0, z))
         return 1j * w * RHO / (np.pi * a ** 2) / (1 - F)
 
-    def solve(self, R_art=0.0, R_ven=0.0, R_out=0.0, C_x=0.0, E=EL.E_REF, C_out=0.0, gel=True):
-        """-> dict with time series p[K, N+1] (Pa, relative to the downstream reference), q[K, N+1] (m^3/s)."""
+    def solve(self, R_art=0.0, R_ven=0.0, R_out=0.0, C_x=0.0, E=EL.E_REF, C_out=0.0, gel=True, Zout=None, C_in=0.0, Da=None, Dv=None, qscale=1.0, Qm=None):
+        """-> dict with time series p[K, N+1] (Pa, relative to the downstream reference), q[K, N+1] (m^3/s).
+        Extensions (outlet study): Zout(w) -> complex outlet impedance (replaces R_out/C_out), C_in = lumped shunt compliance at the
+        inlet (m^3/Pa; flow into the device = pump flow - i w C_in P_in), Da/Dv = effective gel-lumen diameters (mm; resistance via Womersley
+        of that bore, compliance scaled by (D/1.8)^2), qscale = scale of the pulsatile flow amplitude (peak/mean uncertainty),
+        Qm = mean flow (m^3/s, default C.Q_MEAN)."""
         N = self.N; sc = EL.E_REF / E if gel else 0.0
+        D_save = self.D
+        csc = np.ones(N + 1)
+        if Da is not None or Dv is not None:
+            self.D = self.D.copy(); ga = self.gel_seg & self.art_seg; gv = self.gel_seg & ~self.art_seg
+            if Da is not None: self.D[ga] = Da * 1e-3
+            if Dv is not None: self.D[gv] = Dv * 1e-3
+            fa = (self.D[np.minimum(np.arange(N + 1), N - 1)] / (C.D_GEL_LUMEN * 1e-3)) ** 2
+            csc = fa
+        Qm_ = C.Q_MEAN if Qm is None else Qm
+        qt = Qm_ + qscale * M.g_amp * (Qm_ / C.Q_MEAN if False else 1.0) * (C.waveform(PH) - C.W_MEAN)
+        qin_h = np.fft.rfft(qt) / K
         La = (self.gel_seg & self.art_seg); Lv = (self.gel_seg & ~self.art_seg)
         Rex = np.where(La, R_art / self.ds[La].sum(), 0) + np.where(Lv, R_ven / self.ds[Lv].sum(), 0)
         Pc = np.zeros((NH + 1, N + 1), complex); Qc = np.zeros((NH + 1, N), complex)
@@ -73,16 +88,17 @@ class Line:
         for n in range(NH + 1):
             w = 2 * np.pi * n * F0_PULSE
             Z = (self.zseries(w) + Rex) * self.ds
-            Zo = R_out / (1 + 1j * w * R_out * C_out) if R_out > 0 else 0.0
-            r = [ii, ii, ii, N + jj - 1, N + jj - 1, N + jj - 1, N + jj - 1, [2 * N - 1], [2 * N], [2 * N]]
-            c = [ii, ii + 1, N + 1 + ii, N + 1 + jj, N + 1 + jj - 1, jj, self.mirror[jj], [N + 1], [N], [N + 1 + N - 1]]
-            v = [-np.ones(N), np.ones(N), Z, np.ones(N - 1), -np.ones(N - 1), 1j * w * (self.Cself[jj] * sc + Clump[jj]), 1j * w * self.Ccross[jj] * sc, [1.0], [1.0], [-Zo]]
+            Zo = (Zout(w) if Zout is not None else (R_out / (1 + 1j * w * R_out * C_out) if R_out > 0 else 0.0))
+            r = [ii, ii, ii, N + jj - 1, N + jj - 1, N + jj - 1, N + jj - 1, [2 * N - 1], [2 * N], [2 * N], [2 * N - 1]]
+            c = [ii, ii + 1, N + 1 + ii, N + 1 + jj, N + 1 + jj - 1, jj, self.mirror[jj], [N + 1], [N], [N + 1 + N - 1], [0]]
+            v = [-np.ones(N), np.ones(N), Z, np.ones(N - 1), -np.ones(N - 1), 1j * w * (self.Cself[jj] * sc * csc[jj] + Clump[jj]), 1j * w * self.Ccross[jj] * sc * csc[jj], [1.0], [1.0], [-Zo], [1j * w * C_in]]
             A = sp.csr_matrix((np.concatenate([np.asarray(x, complex) for x in v]), (np.concatenate([np.asarray(x) for x in r]), np.concatenate([np.asarray(x) for x in c]))), shape=(2 * N + 1, 2 * N + 1))
-            b = np.zeros(2 * N + 1, complex); b[2 * N - 1] = self.qin[n]
+            b = np.zeros(2 * N + 1, complex); b[2 * N - 1] = qin_h[n]
             x = spla.spsolve(A.tocsc(), b); Pc[n] = x[:N + 1]; Qc[n] = x[N + 1:]
         e = np.exp(2j * np.pi * np.outer(PH, np.arange(NH + 1))); wgt = np.r_[1, 2 * np.ones(NH)]
         p = (e * wgt) @ Pc; qs = (e * wgt) @ Qc
         q = np.concatenate([qs[:, :1], (qs[:, :-1] + qs[:, 1:]) / 2, qs[:, -1:]], 1)
+        self.D = D_save
         return dict(p=p.real, q=q.real, Pc=Pc, Qc=Qc, params=dict(R_art=R_art, R_ven=R_ven, R_out=R_out, C_x=C_x, E=E, C_out=C_out, gel=gel))
 
     def observables(self, sol):
