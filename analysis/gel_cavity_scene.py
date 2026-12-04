@@ -51,7 +51,7 @@ def get_vis(key, **kw):
     if key not in _vis: _vis[key] = C.visibility(**kw); log("visibility", key)
     return _vis[key]
 def render(q, ph, key, **kw):
-    v = get_vis(key, **kw); g, f = color_fns(q, ph); return C.shade(v, g, f), v
+    v = get_vis(key, **kw); g, f = color_fns(q, ph); return C.shade(v, g, f, mfp=5.0), v
 
 def path_xyz(s):
     LA, LB = M.seg_bounds["LA"], M.seg_bounds["LB"]; s = np.asarray(s, float)
@@ -149,11 +149,11 @@ def fig_pressure():
         img, vis = render("p", ph, key, W=PW, Hh=PH_, ss=3 if kw.get("gel") != "translucent" else 2, **kw)
         ax = fig.add_subplot(gs[i // 3, i % 3]); panel(ax, img, title)
         if key == "pD":
-            txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "inlet\n%.1f" % TAP_IN, dy=-38); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet\n%.1f" % TAP_OUT, dy=40)
-            txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend %.1f" % TAP_MID, dy=42)
+            txt(ax, vis, [M.LUM["art"]["x"], 30, M.ZL], "inlet %.2f" % TAP_IN, dx=-75, dy=-22, fontsize=10); txt(ax, vis, [M.LUM["ven"]["x"], 25, M.ZL], "outlet %.2f" % TAP_OUT, dx=45, dy=42, fontsize=10)
+            txt(ax, vis, [M.XC, M.YC - 4, M.ZL], "U-bend %.2f" % TAP_MID, dx=120, dy=-55, fontsize=10)
         if key == "pE":
             txt(ax, vis, [M.LUM["art"]["x"], 3, M.ZL], "arterial\nlumen", dy=-62, fontsize=9.5); txt(ax, vis, [M.LUM["ven"]["x"], 3, M.ZL], "venous\nlumen", dy=-62, fontsize=9.5)
-            txt(ax, vis, [0, 3, M.ZTOP], "free gel surface, p = 0", dy=-16, fontsize=9.5)
+            txt(ax, vis, [0, 3, M.ZTOP], "free gel surface, p = 0", dy=16, fontsize=9.5)
         log("pressure panel", key)
     cbar(fig, fig.add_axes([0.955, 0.15, 0.011, 0.6]), "p")
     fig.text(0.01, 0.988, "Pressure at peak systole — gel and perfusate along the whole path, one scene / one camera / one z-buffer per panel", fontsize=16, va="top", weight="bold")
@@ -320,7 +320,7 @@ def fig_verify():
             axp.set_xlim(-40, 35); axp.set_ylim(-4.5, 18); axp.axhline(M.ZTOP, color="C3", ls="--", lw=1)
             L = A if val < 0 else V_
             for sg in (1, -1): axp.plot([-M.YT, M.YT], [L["z"] + sg * C.RL] * 2, color="C3", lw=1.2, ls=":")
-            axp.text(0, L["z"] + 1.6, "molded gel lumen d=%.1f" % C.D_GEL_LUMEN, ha="center", va="center", fontsize=8, color="C3")
+            axp.text(0, L["z"] + 2.3, "molded gel lumen d=%.1f" % C.D_GEL_LUMEN, ha="center", va="center", fontsize=8, color="C3")
         else:
             axp.set_xlim(-20, 20); axp.set_ylim(-40, 35); th = np.linspace(0, 2 * np.pi, 300); axp.plot(M.RIN * np.cos(th), M.RIN * np.sin(th), color="C3", ls="--", lw=0.8)
         axp.set_aspect("equal"); axp.set_title(title, fontsize=10); axp.set_xlabel(nm[o[0]] + " (mm)"); axp.set_ylabel(nm[o[1]] + " (mm)"); axp.grid(alpha=0.25, lw=0.4)
@@ -339,7 +339,7 @@ def fig_verify():
     ax.plot(so, sc * np.array(C.IMG_REP2), "^", color="0.5", ms=7, label="imaging, rep 2")
     ax.plot(f, TAP_IN * np.exp(-np.log(TAP_IN / TAP_MID) * (1 - f)) - (TAP_MID - (TAP_MID - TAP_OUT) * f), color="C3", lw=1.2, ls=":", label="sensor-only exponential through the taps")
     ax.axvspan(0, 0.15, color="0.9", lw=0); ax.axvspan(0.85, 1, color="0.9", lw=0); ax.text(0.075, 0.5, "not\nimaged", ha="center", fontsize=8, color="0.4"); ax.text(0.925, 0.5, "not\nimaged", ha="center", fontsize=8, color="0.4")
-    ax.set_xlabel("position along gel span (0 = U-bend end, 1 = port end)"); ax.set_ylabel("trans-gel ΔP amplitude (mmHg p-p)"); ax.legend(fontsize=7.5, loc="upper left"); ax.grid(alpha=0.25); ax.set_ylim(0, 13)
+    ax.set_xlabel("position along gel span (0 = U-bend end, 1 = port end)"); ax.set_ylabel("trans-gel ΔP amplitude (mmHg p-p)"); ax.legend(fontsize=7.5, loc="upper left"); ax.grid(alpha=0.25); ax.set_ylim(0, 21)
     ax.set_title("Gradient shape = imaging; absolute scale = sensors", fontsize=10)
     ax = fig.add_subplot(gs[3, 4:6]); shade_spans(ax); ax.plot(M.s, M.s_D, color="0.2", lw=2); ax.set_ylabel("bore diameter (mm)"); ax.set_ylim(0, 4)
     ax.set_title("Bore along the path, measured from STL sections (1.8 mm = rod-molded gel lumen)", fontsize=10)
