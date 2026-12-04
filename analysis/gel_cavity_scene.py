@@ -23,7 +23,7 @@ from gel_cavity_core import M, log, TAP_IN, TAP_MID, TAP_OUT, PH_PEAK, W_MEAN
 def trunc(name, lo=0.14, hi=1.0):
     return ListedColormap(matplotlib.colormaps[name](np.linspace(lo, hi, 256)), name + "_t")
 CM_P, CM_F, CM_R = trunc("Blues"), trunc("Greens"), trunc("Purples")
-N_P = Normalize(0.0, 10.0)                 # mmHg
+N_P = Normalize(0.0, 12.0)                 # mmHg
 N_F = LogNorm(1e-7, 1e3)                   # mm/s
 N_R = Normalize(0.0, 240.0)
 GEL_NEUTRAL = np.array([0.96, 0.93, 0.84])
@@ -75,7 +75,7 @@ def views():
 def subtitle():
     if SUBTITLE: return SUBTITLE
     return ("ANCHORS — geometry: STL (lumen axes, bores %.1f / %.1f mm, U-bend, stubs) + 1.8 mm rod-molded gel lumens, GelMA to 70 %% depth.  "
-            "Scale: 3 sensor taps = pulse amplitude in the rigid plastic (inlet %.2f, U-bend %.2f, outlet %.2f mmHg p-p).\n"
+            "SENSOR-ESTIMATED taps (beat-averaged MPRLS, 1.76 Hz) set pulse amplitude in the rigid plastic: inlet %.1f (upper-bound-like: pump vibration), U-bend %.2f, outlet %.2f mmHg p-p.\n"
             "Gradient shape along the gel span: imaging per-organoid profile (gold standard); all attenuation is put in the compliant gel lumens. "
             "Viscous (Poiseuille) drop from Q = 0.06 mL/s mean, x5 peak: only %.2f mmHg mean over the whole path.  "
             "Gel: Laplace, free top surface p = 0;  seepage = Darcy, k = 1e-16 m², µ = 1 mPa·s."
@@ -238,18 +238,22 @@ def fig_reynolds():
              % ("from the 3D elastic compliance" if SUBTITLE else "5 % at the inlet end is an ESTIMATE, scaled by the local pulse amplitude", 100 * (1 - Rmax[M.s_gel & M.s_art].max() / Rr[M.s_gel & M.s_art].max())), fontsize=9.6, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_reynolds{SUF}.png", dpi=100); plt.close(fig); log("wrote final_reynolds%s.png" % SUF)
 
-PHASES = [0.0, 0.14, PH_PEAK, 0.36, 0.50, 0.75]
+PHASES = [0.0, 0.18, 0.36, PH_PEAK, 0.70, 0.85]      # increasing; PH_PEAK = peak of the measured pulse
 def fig_timeseries():
     V = views(); PW, PH_ = 640, 330
     fig = plt.figure(figsize=(22, 10.4), facecolor="white")
     gs = fig.add_gridspec(4, 6, left=0.045, right=0.985, top=0.905, bottom=0.085, wspace=0.03, hspace=0.16, height_ratios=[0.62, 1, 1, 1])
     axw = fig.add_axes([0.2, 0.815, 0.6, 0.095]); pp = np.linspace(0, 1, 400)
     st0 = [C.lumen_state(p, s=np.array([0.0])) for p in pp]
-    axw.plot(pp, [C.lumen_state(p, s=np.array([0.0]))["p"][0] for p in pp], color="#08519c", lw=2, label="inlet pressure (mmHg above outlet diastolic)")
-    axw.plot(pp, [s["Q"][0] / C.Q_MEAN for s in st0], color="#238b45", lw=2, label="inlet flow / mean (mean, ×5 peak MEASURED; shape ASSUMED)")
+    axw.plot(pp, [C.lumen_state(p, s=np.array([0.0]))["p"][0] for p in pp], color="#08519c", lw=2, label="model inlet pressure = SENSOR input beat average (mmHg above outlet diastolic; ±3 SEM band)")
+    axw.plot(pp, [s["Q"][0] / C.Q_MEAN for s in st0], color="#238b45", lw=2, label="inlet flow / mean (mean, ×5 peak user-given; shape ASSUMED = measured pressure pulse)")
+    for k, c_ in (("input", "#08519c"), ("midpoint", "#6baed6"), ("output", "#9ecae1")):
+        tt = C.SENS["time_ms"] * 1e-3 * C.F0_PULSE; m_, e_ = C.SENS[k + "_mean"], C.SENS[k + "_sem"]
+        if k != "input": axw.plot(tt, m_, color=c_, lw=1.3, label="SENSOR %s (±SEM band)" % k)
+        axw.fill_between(tt, m_ - 3 * e_, m_ + 3 * e_, color=c_, alpha=0.35, lw=0)
     axw.axhline(0, color="k", lw=0.5)
-    for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, 10.6, "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
-    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 12.5); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=9, loc="center right"); axw.grid(alpha=0.25)
+    for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, 12.2, "%d" % (i + 1), ha="left", fontsize=10, weight="bold")
+    axw.set_xlim(0, 1); axw.set_ylim(-1.2, 19); axw.set_xlabel("phase of pump cycle (period %.3f s, %.2f Hz)" % (1 / C.F0_PULSE, C.F0_PULSE)); axw.legend(fontsize=8, loc="upper left", ncol=2); axw.grid(alpha=0.25)
     names = {"p": "PRESSURE", "f": "FLOW SPEED (log)", "r": "REYNOLDS"}
     for r, q in enumerate("pfr"):
         for c, ph in enumerate(PHASES):

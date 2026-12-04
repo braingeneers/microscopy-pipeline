@@ -147,7 +147,7 @@ def fig_deformation():
     # F: heave
     ax = fig.add_subplot(g2[0, 2]); uz, m = el.top_heave(U); Zm = np.ma.masked_where(~m, uz * 1e6)
     im = ax.imshow(Zm.T, origin="lower", extent=[el.xg[0] - h / 2, el.xg[-1] + h / 2, el.yg[0] - h / 2, el.yg[-1] + h / 2], cmap=CM_D, norm=Normalize(0, 150)); ax.set_aspect("equal")
-    ax.set_xlabel("x (mm)"); ax.set_ylabel("y (mm)"); ax.set_title("F  Free-surface heave (µm, E = 3 kPa; top view, arterial lumen at x = %.1f)" % M.LUM["art"]["x"], loc="left", fontsize=10.5)
+    ax.set_xlabel("x (mm)"); ax.set_ylabel("y (mm)"); ax.set_title("F  Free-surface heave (µm), E = 3 kPa, top view", loc="left", fontsize=10.5)
     cb = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02, extend="max"); cb.set_label("vertical displacement of the free surface (µm)", fontsize=8.5)
     # G: strain
     ax = fig.add_subplot(g2[1, 0]); ev = el.strain_vm(U); Em = np.ma.masked_where(~el.GEL[:, jy, :], ev[:, jy, :])
@@ -174,7 +174,7 @@ def comparison():
     for E in Es:
         d, V, _ = dilation_pp(E); om = organoid_motion(E)[5.5]; data[E] = (100 * d["art"][span].mean(), 100 * d["art"][span].max(), 100 * d["ven"][span].mean(), V * 1e9, om["vpk"][0], om["vpk"].max(), om["upp"] / om["upp"][0])
     L = ["%-33s %8s %8s %8s %9s    %s" % ("peak-to-peak over the pulse (all COMPUTED)", "1 kPa", "3 kPa", "10 kPa", "%.1f kPa" % (Ev / 1e3), "target"), 
-         "%-33s %8s %8s %8s %9s" % ("E status", "sens.", "assumed", "sens.", "VIDEO-fit")]
+         "%-33s %8s %8s %8s %9s" % ("E status", "sensit.", "assumed", "sensit.", "VIDEO-fit")]
     rows = [("arterial lumen dilation, mean (%)", 0, "%8.1f", "~1.3 %  (video)"), ("arterial lumen dilation, max (%)", 1, "%8.1f", ""), ("venous lumen dilation, mean (%)", 2, "%8.1f", ""),
             ("volume stored per pulse (uL)", 3, "%8.1f", "%.1f uL needed by damping (sensor-derived)" % tgt_V),
             ("gel speed, port organoid (mm/s)", 4, "%8.2f", "0.10-0.15 mm/s (video)"), ("gel speed, fastest organoid (mm/s)", 5, "%8.2f", "")]
@@ -194,12 +194,12 @@ PHASES = S.PHASES
 def fig_timeseries():
     setup(); V = S.views(); el = ST["el"]; PW, PH_ = 640, 330
     fig = plt.figure(figsize=(22, 10.8), facecolor="white")
-    gs = fig.add_gridspec(3, 6, left=0.045, right=0.985, top=0.885, bottom=0.085, wspace=0.03, hspace=0.20, height_ratios=[0.62, 1, 1.15])
+    gs = fig.add_gridspec(3, 6, left=0.045, right=0.985, top=0.885, bottom=0.085, wspace=0.03, hspace=0.10, height_ratios=[0.75, 0.6, 1.0])
     axw = fig.add_axes([0.2, 0.745, 0.6, 0.115]); pp = np.linspace(0, 1, 240, endpoint=False); span = np.abs(el.yg) < M.YT - 0.5
     pin = [C.lumen_state(p, s=np.array([0.0]))["p"][0] for p in pp]
     axw.plot(pp, pin, color="#08519c", lw=2, label="inlet pressure (mmHg above outlet diastolic)")
     dA = (ST["dp"]["art"] @ ST["dAb"]["art"]["art"] + ST["dp"]["ven"] @ ST["dAb"]["ven"]["art"]); dil = 100 * dA[:, span].mean(1) / (2 * ST["A0"])
-    ax2 = axw.twinx(); ax2.plot(pp, dil, color="#d94801", lw=2, label="mean arterial lumen dilation, E = 3 kPa (%)"); ax2.set_ylabel("dilation (%)", color="#d94801")
+    ax2 = axw.twinx(); ax2.plot(pp, dil, color="#d94801", lw=2, ls="--", label="mean arterial lumen dilation, E = 3 kPa (%; ∝ pressure)"); ax2.set_ylabel("dilation (%)", color="#d94801")
     for i, p in enumerate(PHASES): axw.axvline(p, color="0.3", ls=":", lw=1); axw.text(p + 0.006, max(pin) * 0.93, "%d" % (i + 1), fontsize=10, weight="bold")
     axw.set_xlim(0, 1); axw.set_xlabel("phase of pump cycle (period %.0f ms, %.2f Hz; phase 0 = pressure minimum)" % (1e3 / C.F0_PULSE, C.F0_PULSE)); axw.grid(alpha=0.25)
     h1, l1 = axw.get_legend_handles_labels(); h2, l2 = ax2.get_legend_handles_labels(); axw.legend(h1 + h2, l1 + l2, fontsize=8.5, loc="upper right")

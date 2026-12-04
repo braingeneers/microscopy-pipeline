@@ -10,7 +10,7 @@ through the distributed lumen compliance extracted from the 3D elastic solve.
   outlet    P = Z_out Q        Z_out = 0 (open) | R | R parallel C (Windkessel)   -- UNKNOWN, parameterised
   + one lumped extra compliance C_x at the U-bend tube (the sleeved-on tube piece).
 
-Solved harmonic by harmonic (1.68 Hz and multiples) as a sparse linear system, so the
+Solved harmonic by harmonic (pulse frequency F0_PULSE = 1.758 Hz and multiples) as a sparse linear system, so the
 cross-talk between the two lumens (same y) is kept.  PREDICTED: everything that follows from
 STL bores + gel E.  FITTED: R_art, R_ven (extra series resistance of each gel span), R_out, C_x.
 ASSUMED: inlet flow waveform, local (same-y) compliance, plastic rigid, linear gel.

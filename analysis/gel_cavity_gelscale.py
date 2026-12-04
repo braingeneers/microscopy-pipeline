@@ -18,6 +18,7 @@ from gel_cavity_core import M, log, PH_PEAK
 
 OFF = np.array([0.55, 0.13, 0.36])          # flat "off-scale" colour (plum): perfusate, and gel above the limit
 OFFH = "#8c215c"
+PKP = 0.0                                              # set in main(): peak lumen pressure at the inlet (mmHg above outlet diastolic)
 
 def plane_grid(axis, val, step=0.1):
     """gel points of a cut plane: P [nu,nv,3], gel mask."""
@@ -68,13 +69,13 @@ def fig_pressure():
         cax = fig.add_axes([0.93, 0.56 - 0.45 * r, 0.011, 0.28])
         cb = fig.colorbar(cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax, extend="max"); cb.set_label("gel pressure above outlet diastolic (mmHg)", fontsize=9.5)
         cb.ax.text(0.5, 1.0 + 0.06, "above %g:\nsaturated" % hi, transform=cb.ax.transAxes, fontsize=8.5, ha="center")
-    fig.legend(handles=[Patch(color=OFF, label="OFF SCALE: perfusate in the channels (up to %.1f mmHg), flat colour; gel above the limit saturates dark blue" % C.TAP_IN),
+    fig.legend(handles=[Patch(color=OFF, label="OFF SCALE: perfusate in the channels (up to %.1f mmHg), flat colour; gel above the limit saturates dark blue" % PKP),
                         plt.Line2D([], [], color="k", lw=0.9, label="iso-pressure lines in the gel (every 0.25 mmHg top row, 0.05 bottom row)")],
                loc="lower right", bbox_to_anchor=(0.915, 0.0), fontsize=9.5, ncol=2, frameon=False)
     fig.text(0.01, 0.99, "Gel-scaled pressure at peak systole — colour limits set for the gel interior (top 0–2 mmHg, bottom 0–0.5 mmHg)", fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.958, "Same field as final_pressure.png (anchored model: sensor amplitudes + imaging per-organoid gradient; Laplace in the gel, free top surface p = 0), only re-scaled.  "
              "The channels are far above the gel limits and are deliberately blown out.\nGel at the lumen walls is 0–%.1f mmHg, so the dark-blue saturated gel hugs the arterial lumen (top row) and "
-             "fills most of the arterial half (bottom row); the bottom row resolves the far-field gel and the free-surface zero." % C.TAP_IN, fontsize=9.8, va="top", color="0.25", linespacing=1.35)
+             "fills most of the arterial half (bottom row); the bottom row resolves the far-field gel and the free-surface zero." % PKP, fontsize=9.8, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_pressure_gelscale.png", dpi=100); plt.close(fig); log("wrote final_pressure_gelscale.png")
 
 # ───────────────────────── flow ─────────────────────────
@@ -126,8 +127,7 @@ def fig_flow():
     wf = wall_flux_phase(PH_PEAK); tot_a = wf["art"].sum() * 1e12; tot_v = wf["ven"].sum() * 1e12
     fl = np.abs(wf["art"][span] / Hmm * 1e3)                       # m^3/s per m of lumen
     vmax = fl.max() / (np.pi * C.D_GEL_LUMEN * 1e-3) * 1e3         # mm/s, mean wall-normal speed over the perimeter
-    axd.text(0.02, 0.04, "peak systole totals: arterial lumen %+.2f nL/s into the gel, venous %+.2f nL/s (the rest leaves through the free surface)\nmax mean wall-normal seepage speed %.1e mm/s (flux per length / wall perimeter)"
-             % (tot_a, tot_v, vmax), transform=axd.transAxes, fontsize=8.5, va="bottom")
+    WTXT = "Wall seepage at peak systole: arterial lumen %+.2f nL/s into the gel, venous %+.2f nL/s (the rest leaves through the free surface); max mean wall-normal seepage speed %.1e mm/s." % (tot_a, tot_v, vmax)
     cax = fig.add_axes([0.945, 0.10, 0.011, 0.66])
     cb = fig.colorbar(cm.ScalarMappable(cmap=cmap, norm=N_G), cax=cax, extend="max"); cb.set_label("gel Darcy seepage speed (mm/s, log)", fontsize=10)
     cb.ax.text(0.5, 1.0 + 0.06, "plum = off scale:\nperfusate in channels", transform=cb.ax.transAxes, fontsize=8.5, color=OFFH, weight="bold", ha="center")
@@ -137,13 +137,14 @@ def fig_flow():
     a = C.anchors()
     fig.text(0.01, 0.99, "Gel-scaled Darcy seepage at peak systole — colour 1e-7 … 1e-4 mm/s, perfusate marked off scale", fontsize=16, va="top", weight="bold")
     fig.text(0.01, 0.958, "Same anchored pressure field as final_flow.png, Darcy q = −(k/µ)∇p with k = 1e-16 m², µ = 1 mPa·s (k is a literature value for 5 %% GelMA, not measured).  Gel seepage: median %.1e, 99th pct %.1e, max %.1e mm/s.\n"
-             "Seepage is 3–6 decades below the imaged gel (solid) motion of 0.10–0.15 mm/s: the imaged motion is poroelastic deformation, not fluid flux." % (a["seep_med"], a["seep_p99"], a["seep_max"]), fontsize=9.8, va="top", color="0.25", linespacing=1.35)
+             "Seepage is 3–6 decades below the imaged gel (solid) motion of 0.10–0.15 mm/s: the imaged motion is poroelastic deformation, not fluid flux." % (a["seep_med"], a["seep_p99"], a["seep_max"]) + "\n" + WTXT, fontsize=9.8, va="top", color="0.25", linespacing=1.35)
     fig.savefig(f"{OUT}/final_flow_gelscale.png", dpi=100); plt.close(fig); log("wrote final_flow_gelscale.png")
 
 OUT = "."
 def main():
     global OUT
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="."); ap.add_argument("what", nargs="*", default=["pressure", "flow"]); a = ap.parse_args()
-    OUT = a.out; C.build(OUT)
+    global PKP
+    OUT = a.out; C.build(OUT); PKP = float(C.lumen_state(PH_PEAK)["p"].max())
     for w in a.what: dict(pressure=fig_pressure, flow=fig_flow)[w]()
 if __name__ == "__main__": main()
