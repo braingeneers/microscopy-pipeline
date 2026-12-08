@@ -772,12 +772,19 @@ def plot_clip(cdir, rgb, rows, series, pul, ch, R, fs, win, ridge):
     fig.tight_layout(); fig.savefig(os.path.join(cdir, "diagnostics.png"), dpi=100); plt.close(fig)
 
 def write_notes(cdir, R):
-    p = R["pulse"]; L = [f"# {R['clip']}\n", f"Video {R['video']}: {R['info']['width']}x{R['info']['height']} @ {R['info']['fps']} fps, {R['info']['duration']:.1f} s, {R['info']['codec']}. ROI (fraction) {R['roi_fraction']}, work scale {R['work_scale']:.3f} (pixels below are native-resolution).\n",
-         f"Analysed window {R['window_s'][0]:.1f}-{R['window_s'][1]:.1f} s; usable ranges (s): {R['usable_ranges_s'][:6]}.\n",
-         f"Pulse {p['bpm']:.1f}/min ({p['f_hr']:.3f} Hz, SNR {p['snr']:.1f}, axis {p['axis']}); respiration peak {p['f_resp']:.2f} Hz.\n",
-         "| vessel | type (conf) | d px | p-p % [95% CI] | null p95 % | r(A,B) | coh A/B | verdict |", "|---|---|---|---|---|---|---|---|"]
-    for r in R["vessels"]:
-        L.append(f"| {r['name']} | {r['type_guess']} ({r['type_confidence']}) | {r['mean_w_native_px']:.1f} | {r['pp_pct']:.2f} [{r['pp_ci'][0]:.2f}, {r['pp_ci'][1]:.2f}] | {r['null_p95']:.2f} | {r['split_wave_corr']:.2f} | {r['coh_AB_hr']:.2f} | {r['verdict']} |")
+    p = R["pulse"]; main, _ = select_main(R) if R["vessels"] else ([], {}); ca = R["characterisation"]; u = R["usability"]
+    L = [f"# {R['clip']}\n", f"Video {R['video']}: {R['info']['width']}x{R['info']['height']} @ {R['info']['fps']} fps, {R['info']['duration']:.1f} s, {R['info']['codec']}. ROI (fraction) {R['roi_fraction']}, work scale {R['work_scale']:.3f}; all pixel values below are native resolution.\n",
+         f"Analysed window {R['window_s'][0]:.1f}-{R['window_s'][1]:.1f} s; usable ranges (s, >=5 s): {R['usable_ranges_s'][:8]}. Frames judged good: {ca['good_frame_fraction']:.2f}; high-pass global shift rms {ca['shift_hp_rms_native_px']:.1f} native px; mean saturated-pixel fraction {ca['sat_frac_mean']:.4f}.\n",
+         f"Pulse {p['bpm']:.1f}/min ({p['f_hr']:.3f} Hz, spectral SNR {p['snr']:.1f}, axis {p['axis']}); respiration spectral peak {p['f_resp']:.2f} Hz ({p['resp_per_min']:.0f}/min). Usability scores: " + ", ".join(f"{k} {v:.2f}" for k, v in u.items() if k not in ("n_vessels", "n_detected")) + ".\n",
+         "**Selection rule for the main figure.** " + SELECTION_RULE + "\n"]
+    for t in ("artery", "vein"):
+        k = sum(1 for i in main if _vtype(R["vessels"][i]) == t)
+        if k < 3: L.append(f"Note: only {k} {t}(s) measured/good in this clip, so fewer than 3 are shown.\n")
+    L += ["| main fig | vessel | type (confidence) | d native px | p-p % [95% CI] | null p95 % | motion-regressed p-p % [CI] (null p95) | r(A,B) | coh A/B | corr w/translation | verdict |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for i, r in enumerate(R["vessels"]):
+        mr = r.get("motion_regressed"); mrs = f"{mr['pp']:.2f} [{mr['ci'][0]:.2f}, {mr['ci'][1]:.2f}] ({mr['null_p95']:.2f})" if mr else "n/a"
+        L.append(f"| {'yes' if i in main else 'no'} | {r['name']} | {r['type_guess']} ({r['type_confidence']}) | {r['mean_w_native_px']:.1f} | {r['pp_pct']:.2f} [{r['pp_ci'][0]:.2f}, {r['pp_ci'][1]:.2f}] | {r['null_p95']:.2f} | {mrs} | {r['split_wave_corr']:.2f} | {r['coh_AB_hr']:.2f} | {r['nuisance']['translation']['corr_with_width_waveform']:.2f} | {r['verdict']} |")
+    L.append("\nLeast certain: vessels with confidence 'low' (artery/vein call from colour only; arterioles and venules are not separable by colour alone) and any vessel flagged motion-confounded.")
     open(os.path.join(cdir, "notes.md"), "w").write("\n".join(L)+"\n")
 
 
@@ -798,7 +805,7 @@ def _style():
 def _vtype(v): return "vein" if v["type_guess"].startswith("vein") else "artery"
 
 
-def wave_stack(fig, cell, vs, cols, ids, ncyc=5):
+def wave_stack(fig, cell, vs, cols, ids, ncyc=5, names=False):
     """separate stacked subplots (one per vessel, own y-axis in % change, shared cycle axis)."""
     n = max(len(ids), 1); gb = cell.subgridspec(n, 1, hspace=0.35); ph = (np.arange(NB)+0.5)/NB; xp = np.r_[ph-1, ph, ph+1]; o = np.argsort(xp)
     x5 = np.arange(0, ncyc, 1/64); f = lambda y: np.interp(x5 % 1, xp[o], np.tile(np.array(y), 3)[o]); axs = []
@@ -808,28 +815,45 @@ def wave_stack(fig, cell, vs, cols, ids, ncyc=5):
         if "motion_regressed" in v: a.plot(x5, f(v["motion_regressed"]["waveform"]), color="k", lw=0.7, ls="--")
         a.axhline(0, color="0.7", lw=0.4)
         m_ = max(np.nanmax(np.abs(np.r_[v["wave_lo"], v["wave_hi"]])), 0.02)*1.2; a.set_ylim(-m_, m_); a.set_xlim(0, ncyc)
-        a.yaxis.set_major_locator(plt.MaxNLocator(3)); a.tick_params(labelsize=5.5, length=2); a.set_ylabel(f"{i+1}  (%)", fontsize=6, color=c, labelpad=1)
+        a.yaxis.set_major_locator(plt.MaxNLocator(3)); a.tick_params(labelsize=5.5, length=2); a.set_ylabel(f"{v['name'] if names else i+1}  (%)", fontsize=6, color=c, labelpad=1)
         a.spines["bottom"].set_visible(r == len(ids)-1)
         if r < len(ids)-1: a.tick_params(labelbottom=False, bottom=False)
     if axs: axs[-1].set_xlabel("Cardiac cycles")
     return axs
 
 def figure_supp(cdir):
-    """waveforms of vessels not shown in the main figure (same format)."""
-    R = json.load(open(os.path.join(cdir, "results.json"))); vs = R["vessels"]; cols = vessel_colours(vs)
-    order = sorted(range(len(vs)), key=lambda i: (_vtype(vs[i]) != "artery", -vs[i]["pp_pct"]/max(vs[i]["null_p95"], 1e-6)))
-    shown = []
-    for t_ in ("artery", "vein"): shown += [i for i in order if _vtype(vs[i]) == t_][:3]
-    if len(shown) < 6: shown = list(dict.fromkeys(shown+[i for i in order if i not in shown][:6-len(shown)]))
-    rest = [i for i in order if i not in shown]
+    """waveforms of measured vessels not shown in the main figure (same format, labelled by vessel name)."""
+    R = json.load(open(os.path.join(cdir, "results.json"))); main, _ = select_main(R); rest_v = [v for i, v in enumerate(R["vessels"]) if i not in main]
+    vs = rest_v; cols = vessel_colours(vs); rest = sorted(range(len(vs)), key=lambda i: (_vtype(vs[i]) != "artery", vs[i]["name"]))
     if not rest: return
     _style(); fig = plt.figure(figsize=(3.6, 0.9*len(rest)+0.6)); gs = fig.add_gridspec(1, 1, left=0.17, right=0.97, top=0.97, bottom=0.12)
-    wave_stack(fig, gs[0], vs, cols, rest); fig.text(0.01, 0.01, R["clip"]+" (supplementary)", fontsize=5.5, color="0.35")
+    wave_stack(fig, gs[0], vs, cols, rest, names=True); fig.text(0.01, 0.01, R["clip"]+" (supplementary)", fontsize=5.5, color="0.35")
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(cdir, f"figure_{R['clip']}_supp.{ext}"), **kw)
     plt.close(fig)
 
+
+SELECTION_RULE = ("Main figure shows up to 3 arteries and 3 veins per clip, chosen WITHOUT using the dilation result. Quality score per vessel = "
+                  "1.0*(artery/vein call confidence 'medium') + ok_fraction - 4*glare_fraction - 0.5*resid_rms/median(resid_rms of the clip) "
+                  "- 0.5*(distance of the segment midpoint from the field centre / half field diagonal); the 3 highest-scoring vessels of each type are shown "
+                  "(fewer if fewer were measured). All other vessels are in the supplementary figure; every vessel stays in results.json and notes.md.")
+
+def select_main(R):
+    vs = R["vessels"]; fo = R["field_origin_native"]; sc = R["work_scale"]; cx, cy = R["crop"][:2]
+    ctr = np.array([fo[0]+fo[2]/2, fo[1]+fo[3]/2]); half = np.hypot(fo[2], fo[3])/2; med = np.median([v["resid_rms"] for v in vs]) if vs else 1.0
+    def score(v):
+        mid = (np.array(v["p0"])+np.array(v["p1"]))/2/sc+[cx, cy]
+        return (1.0*(v["type_confidence"] == "medium") + v["ok_fraction"] - 4*v["glare_fraction"] - 0.5*v["resid_rms"]/max(med, 1e-6) - 0.5*np.hypot(*(mid-ctr))/half)
+    main = []
+    for t in ("artery", "vein"):
+        main += sorted([i for i, v in enumerate(vs) if _vtype(v) == t], key=lambda i: -score(vs[i]))[:3]
+    return main, {i: float(score(vs[i])) for i in range(len(vs))}
+
 def figure_clip(cdir):
-    _style(); R = json.load(open(os.path.join(cdir, "results.json"))); vs = R["vessels"]; cols = vessel_colours(vs); sc = R["work_scale"]
+    _style(); R = json.load(open(os.path.join(cdir, "results.json"))); main, scores = select_main(R)
+    for i, v in enumerate(R["vessels"]): v["shown_in_main_figure"] = i in main; v["quality_score"] = scores[i]
+    R["selection_rule"] = SELECTION_RULE; json.dump(R, open(os.path.join(cdir, "results.json"), "w"), indent=1)
+    write_notes(cdir, R)
+    vs = [R["vessels"][i] for i in main]; cols = vessel_colours(vs); sc = R["work_scale"]
     cx, cy, cw, ch = R["crop"]; bx0, by0, bw, bh = R["field_origin_native"]
     img = cv2.cvtColor(cv2.imread(os.path.join(cdir, "field_native.png")), cv2.COLOR_BGR2RGB)
     n = max(len(vs), 1); fig = plt.figure(figsize=(7.2, 3.9))
@@ -840,12 +864,7 @@ def figure_clip(cdir):
         Hn = 1.5*v["mean_w_native_px"]+4/sc; poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn])
         ax.plot(poly[:, 0], poly[:, 1], "-", color=c, lw=0.7); ax.text(*(p0+nn*(Hn+8)), str(i+1), color=c, fontsize=7, weight="bold", ha="center", va="center", bbox=dict(fc="w", ec="none", pad=0.6, alpha=0.7))
     fig.text(0.02, 0.965, "a", fontsize=10, weight="bold", va="center")
-    order = sorted(range(len(vs)), key=lambda i: (_vtype(vs[i]) != "artery", -vs[i]["pp_pct"]/max(vs[i]["null_p95"], 1e-6)))     # arteries on top, then veins
-    shown = []
-    for t_, kmax in (("artery", 3), ("vein", 3)):
-        shown += [i for i in order if _vtype(vs[i]) == t_][:kmax]
-    shown = [i for i in order if i in shown]; rest = [i for i in order if i not in shown]
-    if len(shown) < 6: shown = [i for i in order if i in shown or i in rest[:6-len(shown)]]; rest = [i for i in order if i not in shown]
+    shown = list(range(len(vs)))     # main list is already artery-first
     wave_stack(fig, gs[1], vs, cols, shown)
     fig.text(0.40, 0.965, "b", fontsize=10, weight="bold", va="center")
     a = fig.add_subplot(gs[2]); groups = {"artery": 1, "vein": 2}; cnt = {"artery": 0, "vein": 0}
