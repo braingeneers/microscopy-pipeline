@@ -849,8 +849,8 @@ def select_main(R):
         mid = (np.array(v["p0"])+np.array(v["p1"]))/2/sc+[cx, cy]
         return (1.0*(v["type_confidence"] == "medium") + v["ok_fraction"] - 4*v["glare_fraction"] - 0.5*v["resid_rms"]/max(med, 1e-6) - 0.5*np.hypot(*(mid-ctr))/half)
     main = []
-    for t in ("artery", "vein"):
-        main += sorted([i for i, v in enumerate(vs) if _vtype(v) == t], key=lambda i: -score(vs[i]))[:3]
+    for t in ("artery", "vein"):      # only vessels whose raw change passes the detection test are ever plotted in the main figure
+        main += sorted([i for i, v in enumerate(vs) if _vtype(v) == t and raw_verdict(v) == "detected"], key=lambda i: -score(vs[i]))[:3]
     return main, {i: float(score(vs[i])) for i in range(len(vs))}
 
 def raw_verdict(v):
@@ -876,6 +876,11 @@ def figure_clip(cdir):
     for i, v in enumerate(R["vessels"]): v["shown_in_main_figure"] = i in main; v["quality_score"] = scores[i]
     R["selection_rule"] = SELECTION_RULE; json.dump(R, open(os.path.join(cdir, "results.json"), "w"), indent=1)
     write_notes(cdir, R)
+    if not main:
+        for ext in ("png", "pdf"):
+            p_ = os.path.join(cdir, f"figure_{R['clip']}.{ext}")
+            if os.path.exists(p_): os.remove(p_)
+        print(f"{R['clip']}: no vessel passes the detection test -> no main figure"); return
     vs = [R["vessels"][i] for i in main]; cols = vessel_colours(vs); sc = R["work_scale"]
     cx, cy, cw, ch = R["crop"]; bx0, by0, bw, bh = R["field_origin_native"]
     img = cv2.cvtColor(cv2.imread(os.path.join(cdir, "field_native.png")), cv2.COLOR_BGR2RGB)
@@ -965,7 +970,7 @@ def combine(out):
              "; ".join(f"{v['name']}:{v['type_guess'].split()[0][:4]} {v['mean_w_native_px']:.0f}px {v['pp_pct']:.2f}%{'*' if v['verdict']=='detected' else ''}" for v in r["vessels"])] for n, r in zip(names, order)]
     tb = ax.table(cellText=rows, colLabels=["clip", "patient", "HR/min", "usability", "detected", "vessel: type diam px p-p% (* detected)"], loc="center", cellLoc="left", colWidths=[.13, .05, .05, .06, .06, .65])
     tb.auto_set_font_size(False); tb.set_fontsize(6.5); tb.scale(1, 2.2)
-    fig.tight_layout(); fig.savefig(os.path.join(out, "combined_diagnostics.png"), dpi=110); plt.close(fig); figure_combined(out, R, order)
+    fig.tight_layout(); fig.savefig(os.path.join(out, "combined_diagnostics.png"), dpi=110); plt.close(fig); figure_combined(out, [dict(r, vessels=[v for v in r["vessels"] if v["verdict"] == "detected"]) for r in R], order)
     typ = {}
     for r in R:
         for v in r["vessels"]:
