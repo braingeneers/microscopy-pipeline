@@ -916,7 +916,7 @@ def figure_combined(out, R, order):
             b.errorbar(v["mean_w_native_px"], v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.2, color=c, mfc=c if det else "w", mew=0.7, elinewidth=0.6)
             b.plot(v["mean_w_native_px"], v["null_p95"], "_", color="k", ms=4)
             if "motion_regressed" in v: b.plot(v["mean_w_native_px"], v["motion_regressed"]["pp"], "D", ms=1.8, color="k")
-    b.set_xscale("log"); b.set_xlabel("Mean diameter (native pixels)"); b.set_ylabel("Peak-to-peak dilation (% of diameter)"); b.set_ylim(bottom=0); fig.text(0.60, 0.96, "b", fontsize=10, weight="bold")
+    b.set_xscale("log"); b.set_xticks([20, 30, 50, 80]); b.set_xticklabels(["20", "30", "50", "80"]); b.minorticks_off(); b.set_xlabel("Mean diameter (native pixels)"); b.set_ylabel("Peak-to-peak dilation (% of diameter)"); b.set_ylim(bottom=0); fig.text(0.60, 0.96, "b", fontsize=10, weight="bold")
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(out, f"brain_dilation_summary.{ext}"), **kw)
     plt.close(fig)
 
