@@ -853,10 +853,19 @@ def select_main(R):
         main += sorted([i for i, v in enumerate(vs) if _vtype(v) == t], key=lambda i: -score(vs[i]))[:3]
     return main, {i: float(score(vs[i])) for i in range(len(vs))}
 
+def raw_verdict(v):
+    """detected = the RAW width change is above the noise floor (95th pct of time-shifted nulls), its CI lower end is above the null median,
+    and two independent halves of the vessel segment agree (r > 0.5). The motion-regression criterion is deliberately NOT used: tissue motion
+    and dilation are both cardiac-locked, so regressing one on the other also removes real dilation."""
+    ok = np.isfinite(v["split_wave_corr"])
+    det = (v["pp_pct"] > v["null_p95"]) and (v["pp_ci"][0] > v["null_median"]) and (v["split_wave_corr"] > 0.5 if ok else False)
+    return "detected" if det else "upper bound only"
+
 def normalise_types(R):
     """artery/vein call = the call made on the ROI review image (name prefix Vn/Ar, colour rule or manual hint); confidence 'medium' only if the
     colour at the centreline agrees (vein: B/R>1.0 and d>18 px; artery: B/R<0.85), otherwise 'low'."""
     for v in R["vessels"]:
+        v["verdict_with_motion_regression"] = v["verdict"]; v["verdict"] = raw_verdict(v)
         vein = v["name"].startswith("Vn"); bor = v["colour"]["b_over_r"]
         v["type_guess"] = "vein" if vein else "artery"
         v["type_confidence"] = "medium" if ((vein and bor > 1.0 and v["mean_w_native_px"] > 18) or ((not vein) and bor < 0.85)) else "low"
@@ -925,7 +934,7 @@ def figure_combined(out, R, order):
 
 # ----------------------------------------------------------------------------- combine
 def combine(out):
-    files = sorted(glob.glob(os.path.join(out, "clips", "*", "results.json"))); R = [json.load(open(f)) for f in files]
+    files = sorted(glob.glob(os.path.join(out, "clips", "*", "results.json"))); R = [normalise_types(json.load(open(f))) for f in files]
     def pt(c):
         m = re.search(r"Pt(\d)", c); return f"Pt{m.group(1)}" if m else c
     for r in R: r["patient"] = pt(r["clip"])
