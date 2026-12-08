@@ -700,7 +700,7 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
     json.dump([dict(name=r["name"], p0=r["p0"], p1=r["p1"]) for r in rows], open(os.path.join(cdir, "vessels.json"), "w"))
     plot_clip(cdir, rgb, rows, series, pul, ch, res_all, fs, win, R); json.dump(dict(h=pul["P_motion"].tolist(), f=pul["f_axis"].tolist()), open(os.path.join(cdir, "motion_psd.json"), "w"))
     write_notes(cdir, res_all)
-    try: figure_clip(cdir)
+    try: figure_clip(cdir); figure_supp(cdir)
     except Exception as e: print("figure_clip failed:", repr(e))
     if not keep_work:
         try: os.remove(meta["path"])
@@ -741,11 +741,10 @@ def plot_clip(cdir, rgb, rows, series, pul, ch, R, fs, win, ridge):
     ax.set_xlim(0, 5); ax.set_xlabel("Hz"); ax.set_title(f"tissue-motion spectrum ({pul['axis']}), HR SNR {pul['snr']:.0f}")
     ax = fig.add_subplot(gs[0, 3]); t = np.arange(len(ch["sharp"]))/fs; ax.plot(t, ch["shift"][:, 0], lw=.5, label="x"); ax.plot(t, ch["shift"][:, 1], lw=.5, label="y")
     ax.axvspan(win[0]/fs, win[1]/fs, color="g", alpha=.12); ax.set_title("global ROI shift (work px); green = analysed window"); ax.legend(fontsize=7); ax.set_xlabel("s")
-    ax = fig.add_subplot(gs[1, 2]); t0 = 4
+    gb2 = gs[1, 2].subgridspec(max(len(rows), 1), 1, hspace=0.1); t0 = 4
     for i, r in enumerate(rows):
-        s = series[r["name"]]; tt = np.array(s["t"]); m = (tt > t0) & (tt < t0+8); ax.plot(tt[m], np.array(s["pct"])[m]+i*4, color=COL[i % 10], lw=.8)
-        ax.text(tt[m][0], i*4+1.2, r["name"], fontsize=7, color=COL[i % 10])
-    ax.set_title("cardiac-band diameter, % of mean (offset)"); ax.set_xlabel("s")
+        a_ = fig.add_subplot(gb2[i, 0]); sr = series[r["name"]]; tt = np.array(sr["t"]); m_ = (tt > t0) & (tt < t0+8); a_.plot(tt[m_], np.array(sr["pct"])[m_], color=COL[i % 10], lw=.7)
+        a_.set_ylabel(r["name"]+" %", fontsize=6); a_.tick_params(labelsize=5)
     ax = fig.add_subplot(gs[1, 3]); xs = np.arange(len(rows)); pp = [r["pp_pct"] for r in rows]; lo = [r["pp_pct"]-r["pp_ci"][0] for r in rows]; hi = [r["pp_ci"][1]-r["pp_pct"] for r in rows]
     ax.bar(xs, pp, yerr=[lo, hi], color=[COL[i % 10] for i in xs], capsize=3); ax.plot(xs, [r["null_p95"] for r in rows], "k_", ms=22, mew=2, label="noise floor (null p95)")
     ax.set_xticks(xs); ax.set_xticklabels([r["name"]+("*" if r["verdict"] == "detected" else "") for r in rows], fontsize=8); ax.set_ylabel("p-p dilation, % of diameter"); ax.legend(fontsize=7); ax.set_title("* = detected")
@@ -783,6 +782,35 @@ def _style():
 
 def _vtype(v): return "vein" if v["type_guess"].startswith("vein") else "artery"
 
+
+def wave_stack(fig, cell, vs, cols, ids, ncyc=5):
+    """separate stacked subplots (one per vessel, own y-axis in % change, shared cycle axis)."""
+    n = max(len(ids), 1); gb = cell.subgridspec(n, 1, hspace=0.35); ph = (np.arange(NB)+0.5)/NB; xp = np.r_[ph-1, ph, ph+1]; o = np.argsort(xp)
+    x5 = np.arange(0, ncyc, 1/64); f = lambda y: np.interp(x5 % 1, xp[o], np.tile(np.array(y), 3)[o]); axs = []
+    for r, i in enumerate(ids):
+        v, c = vs[i], cols[i]; a = fig.add_subplot(gb[r, 0], sharex=axs[0] if axs else None); axs.append(a)
+        a.fill_between(x5, f(v["wave_lo"]), f(v["wave_hi"]), color=c, alpha=0.3, lw=0); a.plot(x5, f(v["waveform"]), color=c, lw=1.0); a.axhline(0, color="0.7", lw=0.4)
+        m_ = max(np.nanmax(np.abs(np.r_[v["wave_lo"], v["wave_hi"]])), 0.02)*1.2; a.set_ylim(-m_, m_); a.set_xlim(0, ncyc)
+        a.yaxis.set_major_locator(plt.MaxNLocator(3)); a.tick_params(labelsize=5.5, length=2); a.set_ylabel(f"{i+1}  (%)", fontsize=6, color=c, labelpad=1)
+        a.spines["bottom"].set_visible(r == len(ids)-1)
+        if r < len(ids)-1: a.tick_params(labelbottom=False, bottom=False)
+    if axs: axs[-1].set_xlabel("Cardiac cycles")
+    return axs
+
+def figure_supp(cdir):
+    """waveforms of vessels not shown in the main figure (same format)."""
+    R = json.load(open(os.path.join(cdir, "results.json"))); vs = R["vessels"]; cols = vessel_colours(vs)
+    order = sorted(range(len(vs)), key=lambda i: (_vtype(vs[i]) != "artery", -vs[i]["pp_pct"]/max(vs[i]["null_p95"], 1e-6)))
+    shown = []
+    for t_ in ("artery", "vein"): shown += [i for i in order if _vtype(vs[i]) == t_][:3]
+    if len(shown) < 6: shown = list(dict.fromkeys(shown+[i for i in order if i not in shown][:6-len(shown)]))
+    rest = [i for i in order if i not in shown]
+    if not rest: return
+    _style(); fig = plt.figure(figsize=(3.6, 0.9*len(rest)+0.6)); gs = fig.add_gridspec(1, 1, left=0.17, right=0.97, top=0.97, bottom=0.12)
+    wave_stack(fig, gs[0], vs, cols, rest); fig.text(0.01, 0.01, R["clip"]+" (supplementary)", fontsize=5.5, color="0.35")
+    for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(cdir, f"figure_{R['clip']}_supp.{ext}"), **kw)
+    plt.close(fig)
+
 def figure_clip(cdir):
     _style(); R = json.load(open(os.path.join(cdir, "results.json"))); vs = R["vessels"]; cols = vessel_colours(vs); sc = R["work_scale"]
     cx, cy, cw, ch = R["crop"]; bx0, by0, bw, bh = R["field_origin_native"]
@@ -795,18 +823,14 @@ def figure_clip(cdir):
         Hn = 1.5*v["mean_w_native_px"]+4/sc; poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn])
         ax.plot(poly[:, 0], poly[:, 1], "-", color=c, lw=0.7); ax.text(*(p0+nn*(Hn+8)), str(i+1), color=c, fontsize=7, weight="bold", ha="center", va="center", bbox=dict(fc="w", ec="none", pad=0.6, alpha=0.7))
     fig.text(0.02, 0.965, "a", fontsize=10, weight="bold", va="center")
-    gb = gs[1].subgridspec(n, 1, hspace=0.12); allv = [np.array(v["wave_hi"]) for v in vs]+[np.array(v["wave_lo"]) for v in vs]
-    lim = max(0.1, np.nanmax(np.abs(np.concatenate(allv))))*1.15 if allv else 1
-    ph = (np.arange(NB)+0.5)/NB; x5 = np.arange(0, 5, 1/64); xp = np.r_[ph-1, ph, ph+1]
-    for i, (v, c) in enumerate(zip(vs, cols)):
-        a = fig.add_subplot(gb[i, 0]); f = lambda y: np.interp(x5 % 1, np.sort(xp), np.tile(np.array(y), 3)[np.argsort(xp)])
-        wv, lo, hi = f(v["waveform"]), f(v["wave_lo"]), f(v["wave_hi"])
-        a.fill_between(x5, lo, hi, color=c, alpha=0.3, lw=0); a.plot(x5, wv, color=c, lw=1.0); a.axhline(0, color="0.6", lw=0.4)
-        a.set_ylim(-lim, lim); a.set_xlim(0, 5); a.set_ylabel(str(i+1), rotation=0, labelpad=6, va="center", color=c, weight="bold", fontsize=7)
-        a.tick_params(labelsize=6, length=2); a.spines["bottom"].set_visible(i == n-1)
-        if i < n-1: a.set_xticks([])
-        if i == n//2: a.text(-0.2, 0.5, "Diameter change (% of mean)", rotation=90, transform=a.transAxes, ha="center", va="center", fontsize=7)
-    a.set_xlabel("Cardiac cycles"); fig.text(0.40, 0.965, "b", fontsize=10, weight="bold", va="center")
+    order = sorted(range(len(vs)), key=lambda i: (_vtype(vs[i]) != "artery", -vs[i]["pp_pct"]/max(vs[i]["null_p95"], 1e-6)))     # arteries on top, then veins
+    shown = []
+    for t_, kmax in (("artery", 3), ("vein", 3)):
+        shown += [i for i in order if _vtype(vs[i]) == t_][:kmax]
+    shown = [i for i in order if i in shown]; rest = [i for i in order if i not in shown]
+    if len(shown) < 6: shown = [i for i in order if i in shown or i in rest[:6-len(shown)]]; rest = [i for i in order if i not in shown]
+    wave_stack(fig, gs[1], vs, cols, shown)
+    fig.text(0.40, 0.965, "b", fontsize=10, weight="bold", va="center")
     a = fig.add_subplot(gs[2]); groups = {"artery": 1, "vein": 2}; cnt = {"artery": 0, "vein": 0}
     nt = {k: sum(_vtype(v) == k for v in vs) for k in groups}
     for i, (v, c) in enumerate(zip(vs, cols)):
@@ -907,7 +931,7 @@ def main():
     a = ap.parse_args()
     if a.combine: return combine(a.combine)
     if a.replot:
-        for f in glob.glob(os.path.join(a.replot, "clips", "*", "results.json")): figure_clip(os.path.dirname(f))
+        for f in glob.glob(os.path.join(a.replot, "clips", "*", "results.json")): figure_clip(os.path.dirname(f)); figure_supp(os.path.dirname(f))
         return
     roi = tuple(float(x) for x in a.roi.split(",")); field = tuple(float(x) for x in a.field.split(",")) if a.field else (roi[0]+0.12*(roi[2]-roi[0]), roi[1]+0.12*(roi[3]-roi[1]), roi[2]-0.12*(roi[2]-roi[0]), roi[3]-0.12*(roi[3]-roi[1]))
     name = a.name or re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(a.video))[0]).strip("_")
