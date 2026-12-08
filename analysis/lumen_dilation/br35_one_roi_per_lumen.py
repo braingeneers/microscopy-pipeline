@@ -70,11 +70,11 @@ ax=fig.add_subplot(gs[0]); ax.imshow(cv2.cvtColor(fr[0],cv2.COLOR_BGR2RGB)); ax.
 for s in "LR":
     xa,xb=XB[s]; rows=np.arange(best[s],best[s]+40); ax.add_patch(Rectangle((xa[rows].min(),best[s]),xb[rows].max()-xa[rows].min(),40,fill=False,ec=col[s],lw=1.8))
     ax.text(xa[rows].min()-8 if s=="L" else xb[rows].max()+8,best[s]+20,s,color=col[s],fontsize=11,fontweight="bold",ha="right" if s=="L" else "left",va="center")
-axw=fig.add_subplot(gs[1])
-for n,s in enumerate("LR"):
-    x,fl=wave[(s,"w")]; axw.plot(tt/FPS,x-7*n,"o",color=col[s],ms=3.5); axw.plot(np.linspace(0,T-1,400)/FPS,np.interp(np.linspace(0,T-1,400),tt,fl)-7*n,"-",color=col[s],lw=1)
-axw.set_xlabel("time (s)"); axw.set_ylabel("lumen width change (%), traces offset"); axw.set_yticks([]); axw.set_xlim(-0.1,(T-0.5)/FPS); axw.spines[["top","right"]].set_visible(False)
-axw.plot([(T+0.3)/FPS]*2,[-12,-9],color="k",lw=2,clip_on=False); axw.text((T+0.9)/FPS,-10.5,"3 %",fontsize=8,va="center",clip_on=False)
+sg=gs[1].subgridspec(2,1,hspace=0.14); axw=[fig.add_subplot(sg[0])]; axw.append(fig.add_subplot(sg[1],sharex=axw[0]))
+for n,s_ in enumerate("LR"):
+    a_=axw[n]; x,fl=wave[(s_,"w")]; a_.plot(tt/FPS,x,"o",color=col[s_],ms=3.5); a_.plot(np.linspace(0,T-1,400)/FPS,np.interp(np.linspace(0,T-1,400),tt,fl),"-",color=col[s_],lw=1)
+    a_.set_ylabel(("left" if s_=="L" else "right")+" lumen\nwidth change (%)"); a_.spines[["top","right"]].set_visible(False); a_.set_xlim(-0.1,(T-0.5)/FPS)
+plt.setp(axw[0].get_xticklabels(),visible=False); axw[1].set_xlabel("time (s)")
 axs=fig.add_subplot(gs[2])
 for n,s in enumerate("LR"):
     for sig,mk,dx in (("w","o",-0.14),("i","s",0.14)):
@@ -82,7 +82,7 @@ for n,s in enumerate("LR"):
     axs.plot([n+0.6,n+1.4],[floor[s]]*2,"--",color="0.4",lw=1)
 axs.set_xticks([1,2]); axs.set_xticklabels(["left lumen","right lumen"]); axs.set_xlim(0.4,2.6); axs.set_ylim(bottom=0); axs.set_ylabel("peak-to-peak (%), 95 % CI"); axs.spines[["top","right"]].set_visible(False)
 axs.plot([],[],"o",color="k",label="width"); axs.plot([],[],"s",mfc="none",color="k",label="intensity"); axs.plot([],[],"--",color="0.4",label="noise floor (95th pct, shuffled frames)"); axs.legend(frameon=False,fontsize=7,loc="upper right")
-for a_,l in zip((ax,axw,axs),"abc"): a_.text(-0.02 if a_ is not ax else 0.0,1.03,l,transform=a_.transAxes,fontsize=13,fontweight="bold")
+for a_,l in zip((ax,axw[0],axs),"abc"): a_.text(-0.02 if a_ is not ax else 0.0,1.03,l,transform=a_.transAxes,fontsize=13,fontweight="bold")
 fig.suptitle(name,fontsize=9,x=0.01,ha="left",y=0.995); fig.tight_layout()
 fig.savefig(S+"br35_scan/final_%s.png"%tag,dpi=300); fig.savefig(S+"br35_scan/final_%s.pdf"%tag)
 print(name,"| frequency %.4f cyc/frame = %.3f Hz"%(FC,FC*FPS))
@@ -108,11 +108,11 @@ for t in range(T):
         a2.plot(el[t]+(2.2 if s=="R" else 0),t/FPS,"o",color=col[s],ms=7); a2.plot(er[t]+(2.2 if s=="R" else 0),t/FPS,"s",color=col[s],ms=7)
     a2.axhline(t/FPS,color="k",lw=0.7); a2.set_ylim((T-0.5)/FPS,-0.5/FPS); a2.set_xlim(-1.2,3.4); a2.set_xticks([0,2.2]); a2.set_xticklabels(["left ROI","right ROI"]); a2.set_ylabel("time (s)")
     a2.set_xlabel("wall positions (px, drift removed)\ndark: left wall, light: right wall"); a2.spines[["top","right"]].set_visible(False); a2.text(-0.02,1.02,"b",transform=a2.transAxes,fontsize=13,fontweight="bold")
-    a3=fg.add_subplot(gs[2])
-    for n,s in enumerate("LR"):
-        x,fl=wave[(s,"w")]; a3.plot(tt/FPS,x-7*n,"-o",color=col[s],ms=3,lw=0.9); a3.plot(t/FPS,x[t]-7*n,"o",color=col[s],ms=9,mfc="none",mew=1.6)
-    a3.axvline(t/FPS,color="k",lw=1.0); a3.set_xlim(-0.1,(T-0.5)/FPS); a3.set_yticks([]); a3.set_xlabel("time (s)"); a3.set_ylabel("lumen width change (%), ROIs offset"); a3.spines[["top","right"]].set_visible(False)
-    a3.plot([6.45]*2,[-12,-9],color="k",lw=2,clip_on=False); a3.text(6.55,-10.5,"3 %",fontsize=8,va="center",clip_on=False); a3.text(-0.02,1.02,"c",transform=a3.transAxes,fontsize=13,fontweight="bold")
+    sg3=gs[2].subgridspec(2,1,hspace=0.14); a3=[fg.add_subplot(sg3[0])]; a3.append(fg.add_subplot(sg3[1],sharex=a3[0]))
+    for n,s_ in enumerate("LR"):
+        q=a3[n]; x,fl=wave[(s_,"w")]; q.plot(tt/FPS,x,"-o",color=col[s_],ms=3,lw=0.9); q.plot(t/FPS,x[t],"o",color=col[s_],ms=9,mfc="none",mew=1.6)
+        q.axvline(t/FPS,color="k",lw=1.0); q.set_xlim(-0.1,(T-0.5)/FPS); q.set_ylabel(("left" if s_=="L" else "right")+" lumen\nwidth change (%)"); q.spines[["top","right"]].set_visible(False)
+    plt.setp(a3[0].get_xticklabels(),visible=False); a3[1].set_xlabel("time (s)"); a3[0].text(-0.02,1.04,"c",transform=a3[0].transAxes,fontsize=13,fontweight="bold")
     fg.text(0.01,0.97,name+", played at 0.5x",fontsize=9,va="top"); fg.subplots_adjust(bottom=0.2,top=0.9,left=0.02,right=0.96)
     cv=FigureCanvasAgg(fg); cv.draw(); frames.append(Image.fromarray(np.asarray(cv.buffer_rgba())[...,:3])); plt.close(fg)
 gp=S+"br35_scan/final_%s.gif"%tag; frames[0].save(gp,save_all=True,append_images=frames[1:],duration=400,loop=0,optimize=True); print("gif MB %.1f"%(os.path.getsize(gp)/1e6)); frames[8].save(S+"br35_scan/final_%s_check.png"%tag)
