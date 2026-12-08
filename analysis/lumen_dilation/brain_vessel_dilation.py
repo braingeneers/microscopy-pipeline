@@ -438,6 +438,18 @@ def analyse_series(w_all, wA, wB, phase, fs, f_hr, name=""):
                mean_pct_series=ya)
     return res, M
 
+def resid_stats(ya, shift, phase, fs, f_hr, nboot=1000):
+    """cardiac-band width series with the vessel patch's own tracked translation (tx, ty and their velocities) regressed out.
+    Rigid motion of the patch is removed from the width signal, so what is left is not explained by in-plane/out-of-plane motion that is linear in
+    position or velocity. Conservative: true dilation that is in phase with the tissue motion is also (partly) removed."""
+    fc = max(0.5, 0.5*f_hr); sh = np.stack([highpass(fill_nan(shift[:, k]), fs, fc) for k in range(2)], 1)
+    vel = np.gradient(sh, axis=0)*fs/10.0; X = np.column_stack([sh, vel, np.ones(len(sh))]); ok = np.isfinite(ya)
+    beta = np.linalg.lstsq(X[ok], ya[ok], rcond=None)[0]; r = ya-X@beta; r[~ok] = np.nan
+    r2 = float(1-np.nanvar(r)/np.nanvar(ya))
+    M = beat_matrix(r, phase); wv, pp, _ = wave_stats(M); bs = boot_pp(M, nboot); nl = null_pp(r, phase, fs)
+    return dict(pp=float(pp), ci=[float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))], null_p95=float(np.percentile(nl, 95)), null_median=float(np.median(nl)),
+                r2=r2, waveform=wv.tolist())
+
 def ppstat(x, phase):
     return wave_stats(beat_matrix(x, phase))[1]
 
@@ -517,7 +529,7 @@ def review(video, out, roi, scale, field_frac, vessels_json, name, t=None, n_vei
 # ----------------------------------------------------------------------------- GIF / MP4 per vessel
 def pick_gif_vessels(rows):
     """best artery, best vein (largest p-p / noise floor, detected first), plus one 'upper bound only' vessel."""
-    ratio = lambda v: v["pp_pct"]/max(v["null_p95"], 1e-6)
+    ratio = lambda v: (v["motion_regressed"]["pp"]/max(v["motion_regressed"]["null_p95"], 1e-6)) if "motion_regressed" in v else v["pp_pct"]/max(v["null_p95"], 1e-6)
     sel = []
     for t in ("artery", "vein"):
         c = [v for v in rows if _vtype(v) == t]; d = [v for v in c if v["verdict"] == "detected"]
@@ -543,7 +555,7 @@ def make_gifs(G, win, fs, sc, row, meas, phase, gdir, clip, speed_target=0.4, PW
     # raw axis-aligned crop (no rotation, no stabilisation, no filtering) of the same size in work px
     ax_ = (np.arange(PW)-PW/2+0.5)/k; ay_ = (np.arange(PH)-PH/2+0.5)/k
     rawx = (Cm[0]+ax_[None]+0*ay_[:, None]).astype(np.float32); rawy = (Cm[1]+0*ax_[None]+ay_[:, None]).astype(np.float32)
-    f0 = np.asarray(G[s0+i0]).astype(np.float32); ref = cv2.remap(f0, base_x+sh[i0, 0], base_y+sh[i0, 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    f0 = np.asarray(G[s0+i0]).astype(np.float32); ref = cv2.remap(f0, (base_x+sh[i0, 0]).astype(np.float32), (base_y+sh[i0, 1]).astype(np.float32), cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     lo, hi = np.percentile(ref, 1), np.percentile(ref, 99)
     to8 = lambda a: np.clip((a-lo)/(hi-lo+1e-6)*255, 0, 255).astype(np.uint8)
     # per-frame edge positions (profile coordinates) averaged over profiles
@@ -573,7 +585,7 @@ def make_gifs(G, win, fs, sc, row, meas, phase, gdir, clip, speed_target=0.4, PW
     frames = []; frames_cmp = []
     for i, fi in enumerate(idx):
         fr = np.asarray(G[s0+fi]).astype(np.float32)
-        st = cv2.remap(fr, base_x+sh[fi, 0], base_y+sh[fi, 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE); sb = cv2.cvtColor(to8(st), cv2.COLOR_GRAY2BGR)
+        st = cv2.remap(fr, (base_x+sh[fi, 0]).astype(np.float32), (base_y+sh[fi, 1]).astype(np.float32), cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE); sb = cv2.cvtColor(to8(st), cv2.COLOR_GRAY2BGR)
         rw = cv2.cvtColor(to8(cv2.remap(fr, rawx, rawy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)), cv2.COLOR_GRAY2BGR)
         r0, r1 = seg_rows; cv2.rectangle(sb, (2, r0), (PW-3, r1), (0, 220, 255), 1, cv2.LINE_AA)
         for sgn in (-1, 1):
@@ -644,6 +656,7 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
         res, M = analyse_series(wall, wA, wB, phase, fs, f_hr)
         mean_w = res["mean_w_work"]; res["mean_w_native_px"] = mean_w/sc; res["pp_native_px"] = res["pp_pct"]/100*mean_w/sc
         res["pp_ci_native_px"] = [c/100*mean_w/sc for c in res["pp_ci"]]
+        rs = resid_stats(res["mean_pct_series"], m["shift"], phase, fs, f_hr)
         # cross-checks (same statistic)
         chk = {}
         for k, key in (("free_sigma_fit", "wfree"), ("gradient_peak", "wg"), ("half_max", "wh")):
@@ -669,11 +682,13 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
         if v.get("type_hint"): purple = v["type_hint"] == "vein"
         typ = "vein" if purple else "artery"
         conf = "low" if v.get("type_hint") else ("medium" if mean_w/sc > 18 else "low") if purple else ("medium" if cl["b_over_r"] < 0.85 else "low")
-        detected = (res["pp_pct"] > res["null_p95"]) and (res["pp_ci"][0] > res["null_median"]) and (res["split_wave_corr"] > 0.5 if np.isfinite(res["split_wave_corr"]) else False)
+        det_raw = (res["pp_pct"] > res["null_p95"]) and (res["pp_ci"][0] > res["null_median"]) and (res["split_wave_corr"] > 0.5 if np.isfinite(res["split_wave_corr"]) else False)
+        det_res = (rs["pp"] > rs["null_p95"]) and (rs["ci"][0] > rs["null_median"])
+        verdict = "detected" if (det_res and det_raw) else ("upper bound only (motion-confounded)" if det_raw else "upper bound only")
         upper = max(res["pp_ci"][1], res["null_p95"])
         row = dict(name=v["name"], p0=v["p0"], p1=v["p1"], type_guess=typ, type_confidence=conf, colour=cl, length_native_px=float(np.hypot(*(np.array(v["p1"])-np.array(v["p0"])))/sc),
                    n_profiles=m["npr"], sigma_blur_work=m["sigma_fixed"], ok_fraction=m["ok_frac"], glare_fraction=m["sat_frac"], resid_rms=m["resid_rms"],
-                   cross_checks=chk, nuisance=nuis, verdict="detected" if detected else "upper bound only", upper_bound_pct=float(upper), **{k: res[k] for k in res if k != "mean_pct_series"})
+                   cross_checks=chk, nuisance=nuis, verdict=verdict, upper_bound_pct=float(upper), motion_regressed=rs, **{k: res[k] for k in res if k != "mean_pct_series"})
         meas[v["name"]] = dict(m=m, pct=res["mean_pct_series"])
         rows.append(row); series[v["name"]] = dict(t=(np.arange(s1-s0)/fs).tolist(), w_native=(wall/sc).tolist(), pct=res["mean_pct_series"].tolist(),
                                                   wA=(wA/sc).tolist(), wB=(wB/sc).tolist())
@@ -789,7 +804,9 @@ def wave_stack(fig, cell, vs, cols, ids, ncyc=5):
     x5 = np.arange(0, ncyc, 1/64); f = lambda y: np.interp(x5 % 1, xp[o], np.tile(np.array(y), 3)[o]); axs = []
     for r, i in enumerate(ids):
         v, c = vs[i], cols[i]; a = fig.add_subplot(gb[r, 0], sharex=axs[0] if axs else None); axs.append(a)
-        a.fill_between(x5, f(v["wave_lo"]), f(v["wave_hi"]), color=c, alpha=0.3, lw=0); a.plot(x5, f(v["waveform"]), color=c, lw=1.0); a.axhline(0, color="0.7", lw=0.4)
+        a.fill_between(x5, f(v["wave_lo"]), f(v["wave_hi"]), color=c, alpha=0.3, lw=0); a.plot(x5, f(v["waveform"]), color=c, lw=1.0)
+        if "motion_regressed" in v: a.plot(x5, f(v["motion_regressed"]["waveform"]), color="k", lw=0.7, ls="--")
+        a.axhline(0, color="0.7", lw=0.4)
         m_ = max(np.nanmax(np.abs(np.r_[v["wave_lo"], v["wave_hi"]])), 0.02)*1.2; a.set_ylim(-m_, m_); a.set_xlim(0, ncyc)
         a.yaxis.set_major_locator(plt.MaxNLocator(3)); a.tick_params(labelsize=5.5, length=2); a.set_ylabel(f"{i+1}  (%)", fontsize=6, color=c, labelpad=1)
         a.spines["bottom"].set_visible(r == len(ids)-1)
@@ -838,9 +855,10 @@ def figure_clip(cdir):
         det = v["verdict"] == "detected"
         a.errorbar(x, v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o", ms=4.5, color=c, mfc=c if det else "w", mew=0.9, elinewidth=0.9, capsize=1.5)
         a.plot([x-0.07, x+0.07], [v["null_p95"]]*2, "-", color="k", lw=1.2)
+        if "motion_regressed" in v: a.plot(x+0.0, v["motion_regressed"]["pp"], "D", ms=2.6, color="k", mfc="k", zorder=5)
         a.text(x, v["pp_ci"][1], str(i+1), fontsize=5.5, ha="center", va="bottom", color=c)
     a.set_xticks([1, 2]); a.set_xticklabels(["Artery", "Vein"]); a.set_xlim(0.4, 2.6); a.set_ylim(bottom=0); a.set_ylabel("Peak-to-peak dilation (% of diameter)")
-    a.plot([], [], "-", color="k", lw=1.2, label="Noise floor (null 95th pct)"); a.plot([], [], "o", mfc="0.3", mec="0.3", ms=4, ls="", label="Detected"); a.plot([], [], "o", mfc="w", mec="0.3", ms=4, ls="", label="Upper bound only")
+    a.plot([], [], "-", color="k", lw=1.2, label="Noise floor (null 95th pct)"); a.plot([], [], "D", color="k", ms=2.6, ls="", label="Motion-regressed"); a.plot([], [], "o", mfc="0.3", mec="0.3", ms=4, ls="", label="Detected"); a.plot([], [], "o", mfc="w", mec="0.3", ms=4, ls="", label="Upper bound only")
     a.legend(fontsize=5.5, frameon=False, loc="upper right", handletextpad=0.3, borderaxespad=0); fig.text(0.735, 0.965, "c", fontsize=10, weight="bold", va="center")
     fig.text(0.02, 0.01, R["clip"], fontsize=5.5, color="0.35")
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(cdir, f"figure_{R['clip']}.{ext}"), **kw)
