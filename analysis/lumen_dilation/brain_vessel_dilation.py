@@ -133,7 +133,7 @@ def pick_window(good, ch, fs, win_s):
     return best[0], best[1]
 
 # ----------------------------------------------------------------------------- 3. pulse / respiration
-def pulse_analysis(G, win, ch, fs, hr_band=(0.7, 2.5), resp_band=(0.1, 0.5), roi_local=None):
+def pulse_analysis(G, win, ch, fs, hr_band=(0.8, 2.5), resp_band=(0.1, 0.5), roi_local=None):
     s0, s1 = win; T = s1-s0
     ref = np.median(G[s0:s1:max(1, T//40)], axis=0).astype(np.uint8)
     d = lambda im: dog(cv2.resize(im, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), 1.5, 12)
@@ -150,7 +150,7 @@ def pulse_analysis(G, win, ch, fs, hr_band=(0.7, 2.5), resp_band=(0.1, 0.5), roi
     res = {}
     for k, v in cands.items():
         f, P = signal.welch(v - v.mean(), fs, nperseg=min(T, int(fs*20)), noverlap=None)
-        m = (f >= hr_band[0]) & (f <= hr_band[1]); i = np.argmax(P[m]); fh = f[m][i]
+        m = (f >= hr_band[0]) & (f <= hr_band[1]); pk, _ = signal.find_peaks(P[m]); i = pk[np.argmax(P[m][pk])] if len(pk) else np.argmax(P[m]); fh = f[m][i]     # interior peak only: avoids the band edge sitting on the respiration skirt
         near = (np.abs(f-fh) < 0.12); far = m & ~(np.abs(f-fh) < 0.3)
         res[k] = dict(f=float(fh), snr=float(P[m][i]/np.median(P[far])) if far.any() else np.nan, f_axis=f, P=P)
     best = max(("pc1", "pc2", "x", "y"), key=lambda k: res[k]["snr"])
@@ -653,6 +653,8 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
         fr_ok = np.isfinite(gw).sum(1) >= max(3, 0.3*m["npr"])
         wall = np.where(fr_ok, np.nanmean(gw, 1), np.nan); wA = np.where(fr_ok, np.nanmean(np.where(good_win[:, None], A, np.nan), 1), np.nan)
         wB = np.where(fr_ok, np.nanmean(np.where(good_win[:, None], B, np.nan), 1), np.nan)
+        if np.isfinite(wall).sum() < 0.3*len(wall) or m["ok_frac"] < 0.2:
+            print("  ", v.get("name"), "skipped: fit failed on most frames (ok_frac %.2f)" % m["ok_frac"], flush=True); continue
         res, M = analyse_series(wall, wA, wB, phase, fs, f_hr)
         mean_w = res["mean_w_work"]; res["mean_w_native_px"] = mean_w/sc; res["pp_native_px"] = res["pp_pct"]/100*mean_w/sc
         res["pp_ci_native_px"] = [c/100*mean_w/sc for c in res["pp_ci"]]
