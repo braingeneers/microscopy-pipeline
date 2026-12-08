@@ -178,7 +178,7 @@ def ridge_map(g, sigmas=(1.5, 2.2, 3.2, 4.5, 6.5)):
         up = r > R; R[up] = r[up]; S[up] = s
     return R, S
 
-def auto_vessels(gmean, rgb, field=None, n_vein=4, n_art=4, edge=20, bor_thr=0.80):
+def auto_vessels(gmean, rgb, field=None, n_vein=4, n_art=4, edge=20, bor_thr=1.0):
     from skimage.morphology import skeletonize
     from skimage.filters import apply_hysteresis_threshold
     from skimage.measure import label
@@ -449,6 +449,17 @@ def sample_mean_profiles(img, v, H, step=0.5, sp=2.0):
     gx = (p0[0]+t[0]*ctr[:, None]+n[0]*x[None]).astype(np.float32); gy = (p0[1]+t[1]*ctr[:, None]+n[1]*x[None]).astype(np.float32)
     return x, cv2.remap(img.astype(np.float32), gx, gy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
+def snap_segment(g, v, search=9.0):
+    """hand-placed endpoints -> shift each endpoint along the local normal onto the darkest (vessel-centre) position of the smoothed green image."""
+    p0, p1 = np.array(v["p0"], float), np.array(v["p1"], float); t = (p1-p0)/np.hypot(*(p1-p0)); n = np.array([-t[1], t[0]])
+    gs = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 1.8); offs = np.arange(-search, search+0.01, 0.5); new = []
+    for p in (p0, p1):
+        sc_ = []
+        for o in offs:
+            q = p+n*o+t[None]*np.arange(-5, 5.1, 1.0)[:, None]; sc_.append(cv2.remap(gs, q[:, 0:1].astype(np.float32).T, q[:, 1:2].astype(np.float32).T, cv2.INTER_LINEAR).mean())
+        new.append(p+n*offs[int(np.argmin(sc_))])
+    v["p0"], v["p1"] = [float(a) for a in new[0]], [float(a) for a in new[1]]
+
 def compute_meta(info, roi, scale):
     W, H = info["width"], info["height"]; x0, y0, x1, y1 = roi
     cx, cy = int(round(x0*W))//2*2, int(round(y0*H))//2*2; cw, ch = int(round((x1-x0)*W))//2*2, int(round((y1-y0)*H))//2*2
@@ -469,37 +480,40 @@ def review(video, out, roi, scale, field_frac, vessels_json, name, t=None, n_vei
     field[max(fya, 0):max(fyb, 0), max(fxa, 0):max(fxb, 0)] = True
     if vessels_json:
         vs = json.load(open(vessels_json))
-        for v in vs: v["sigma"] = 3.0; v["w_px_work"] = v.get("w_px_work", 7.0); v["colour"] = classify(rgb, v, sc)
+        for v in vs:
+            v["sigma"] = 3.0; v["w_px_work"] = v.get("w_fixed", v.get("w_px_work", 7.0))
+            if v.pop("snap", True): snap_segment(g, v)
     else:
         vs, _ = auto_vessels(g, rgb, field, n_vein, n_art)
-    for v in vs:      # width refinement from one frame
-        for _ in range(2):
+    for v in vs:      # width refinement from one frame (skipped when the picker gave w_fixed, work px)
+        for _ in range(0 if "w_fixed" in v else 2):
             H = float(np.clip(1.5*v["w_px_work"]+4, 10, 60)); x, Y = sample_mean_profiles(g, v, H)
             Pm, _s = init_fit(Y, x); v["w_px_work"] = float(np.clip(np.median(Pm[:, 4]), 2.5, 80))
-        v["colour"] = classify(rgb, v, sc); v["is_purple"] = v["colour"]["b_over_r"] > 0.80
+        v["colour"] = classify(rgb, v, sc); v["is_purple"] = v["colour"]["b_over_r"] > 1.0
         v["type_guess"] = "vein" if v["is_purple"] else "artery"; v["w_native_px"] = v["w_px_work"]/sc
-        v["confidence"] = ("medium" if v["w_native_px"] > 18 else "low") if v["is_purple"] else ("medium" if (v["colour"]["redness"] > 0.45 and v["w_native_px"] < 40) else "low")
+        v["confidence"] = ("medium" if v["w_native_px"] > 18 else "low") if v["is_purple"] else ("medium" if v["colour"]["b_over_r"] < 0.85 else "low")
     # native-resolution crop of the field, enlarged, with outlines
     bx0, by0 = int(fx0*info["width"]), int(fy0*info["height"]); bw, bh = int((fx1-fx0)*info["width"])//2*2, int((fy1-fy0)*info["height"])//2*2
     png = os.path.join(out, f"field_native_{name}.png")
     subprocess.run([ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", video, "-frames:v", "1", "-vf", f"crop={bw}:{bh}:{bx0}:{by0}", "-y", png], check=True)
     img = cv2.cvtColor(cv2.imread(png), cv2.COLOR_BGR2RGB); os.remove(png)
-    fig = plt.figure(figsize=(18, 18*bh/bw*0.62+0.5)); ax = fig.add_axes([0, 0, 0.74, 1]); ax.imshow(img); ax.axis("off")
+    fig = plt.figure(figsize=(18, 18*bh/bw*0.62+0.5)); ax = fig.add_axes([0.03, 0.03, 0.70, 0.96]); ex = [(bx0-cx)*sc, (bx0-cx+bw)*sc, (by0-cy+bh)*sc, (by0-cy)*sc]
+    ax.imshow(img, extent=ex); ax.set_xticks(np.arange(0, ww, 25)); ax.set_yticks(np.arange(0, wh, 25)); ax.grid(color="w", lw=0.25, alpha=0.5); ax.tick_params(labelsize=6); ax.set_xlim(ex[0], ex[1]); ax.set_ylim(ex[2], ex[3])
     lines = []
     for i, v in enumerate(vs):
-        p0 = (np.array(v["p0"])/sc+[cx-bx0, cy-by0]); p1 = (np.array(v["p1"])/sc+[cx-bx0, cy-by0]); tt = (p1-p0)/np.hypot(*(p1-p0)); nn = np.array([-tt[1], tt[0]])
-        Hn = (1.5*v["w_px_work"]+4)/sc; poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn]); colr = "#00e5ff" if v["type_guess"] == "vein" else "#ffee00"
+        p0 = np.array(v["p0"]); p1 = np.array(v["p1"]); tt = (p1-p0)/np.hypot(*(p1-p0)); nn = np.array([-tt[1], tt[0]])
+        Hn = (1.5*v["w_px_work"]+4); poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn]); colr = "#00e5ff" if v["type_guess"] == "vein" else "#ffee00"
         ax.plot(poly[:, 0], poly[:, 1], "-", color=colr, lw=0.7); ax.text(*(p0+nn*Hn*1.05+[0, -4]), str(i+1), color=colr, fontsize=10, weight="bold")
         v["name"] = f"{'Vn' if v['type_guess']=='vein' else 'Ar'}{i+1}"
         lines.append(f"{i+1:>2} {v['name']}: {v['type_guess']} ({v['confidence']}) d~{v['w_native_px']:.0f}px  B/R={v['colour']['b_over_r']:.2f}")
     fig.text(0.755, 0.97, f"{name}\nframe t={t:.0f}s native res, field crop\n(cyan = judged vein, yellow = judged artery;\nrectangle = segment +/- 1 diameter margin)\n\n"+"\n".join(lines), va="top", fontsize=9, family="monospace")
     fig.savefig(os.path.join(out, f"brain_roi_review_{name}.png"), dpi=100); plt.close(fig)
     jp = os.path.join(out, f"vessels_{name}.json")
-    json.dump([dict(name=v["name"], p0=[float(a) for a in v["p0"]], p1=[float(a) for a in v["p1"]], w_px_work=v["w_px_work"]) for v in vs], open(jp, "w"), indent=1)
+    json.dump([dict(name=v["name"], p0=[float(a) for a in v["p0"]], p1=[float(a) for a in v["p1"]], w_px_work=v["w_px_work"], w_fixed=v["w_px_work"], snap=False) for v in vs], open(jp, "w"), indent=1)
     print(f"review: {len(vs)} candidates -> brain_roi_review_{name}.png, {jp}"); print("\n".join(lines)); return vs
 
 # ----------------------------------------------------------------------------- driver
-def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, name=None):
+def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, name=None, field=None):
     t_start = time.time(); name = name or re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(video))[0]).strip("_")
     cdir = os.path.join(out, "clips", name); os.makedirs(cdir, exist_ok=True); workdir = os.path.join(out, "work")
     info = probe(video); fs = info["fps"]; print(name, info, flush=True)
@@ -514,6 +528,9 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
     # reference frames
     gmean = np.median(G[s0:s1:max(1, (s1-s0)//30)], axis=0).astype(np.uint8)
     rgb = ref_rgb(video, info, meta, (s0+(s1-s0)//2)/fs, os.path.join(cdir, "ref_frame.png"))
+    # native-resolution crop of the central field for the ROI panel
+    fx0, fy0, fx1, fy1 = field or roi; bx0, by0 = int(fx0*info["width"]), int(fy0*info["height"]); bw, bh = int((fx1-fx0)*info["width"])//2*2, int((fy1-fy0)*info["height"])//2*2
+    subprocess.run([ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{(s0+(s1-s0)//2)/fs:.2f}", "-i", video, "-frames:v", "1", "-vf", f"crop={bw}:{bh}:{bx0}:{by0}", "-y", os.path.join(cdir, "field_native.png")], check=True)
     # vessels
     if vessels_json:
         vs = json.load(open(vessels_json)); R = None
@@ -556,9 +573,9 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
         nuis["translation"] = dict(pp_px_native=float(ppt/sc), corr_with_width_waveform=float(np.corrcoef(wvt, wav_w)[0, 1]))
         # classification
         v["w_px_work"] = mean_w; cl = classify(rgb, v, sc)
-        purple = cl["b_over_r"] > 0.80
+        purple = cl["b_over_r"] > 1.0
         typ = "vein" if purple else "artery"
-        conf = ("medium" if mean_w/sc > 18 else "low") if purple else ("medium" if (cl["redness"] > 0.45 and mean_w/sc < 40) else "low")
+        conf = ("medium" if mean_w/sc > 18 else "low") if purple else ("medium" if cl["b_over_r"] < 0.85 else "low")
         detected = (res["pp_pct"] > res["null_p95"]) and (res["pp_ci"][0] > res["null_median"]) and (res["split_wave_corr"] > 0.5 if np.isfinite(res["split_wave_corr"]) else False)
         upper = max(res["pp_ci"][1], res["null_p95"])
         row = dict(name=v["name"], p0=v["p0"], p1=v["p1"], type_guess=typ, type_confidence=conf, colour=cl, length_native_px=float(np.hypot(*(np.array(v["p1"])-np.array(v["p0"])))/sc),
@@ -577,12 +594,12 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
     # usable ranges
     usable = [[float(a/fs), float(b/fs)] for a, b in runs(good, fs, 5.0)]
     usab = score_clip(charac, rows, pul, (s1-s0)/fs)
-    res_all = dict(clip=name, video=os.path.basename(video), info=info, roi_fraction=list(roi), work_scale=sc, crop=meta["crop"], window_s=[s0/fs, s1/fs],
+    res_all = dict(clip=name, video=os.path.basename(video), info=info, roi_fraction=list(roi), field_origin_native=[bx0, by0, bw, bh], work_scale=sc, crop=meta["crop"], window_s=[s0/fs, s1/fs],
                    usable_ranges_s=usable[:20], characterisation=charac, pulse=dict(bpm=pul["bpm"], f_hr=f_hr, f_resp=pul["f_resp"], resp_per_min=pul["f_resp"]*60, snr=pul["snr"], axis=pul["axis"], snr_all=pul["snr_all"]),
                    vessels=rows, usability=usab, runtime_s=time.time()-t_start)
     json.dump(res_all, open(os.path.join(cdir, "results.json"), "w"), indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
     json.dump([dict(name=r["name"], p0=r["p0"], p1=r["p1"]) for r in rows], open(os.path.join(cdir, "vessels.json"), "w"))
-    plot_clip(cdir, rgb, rows, series, pul, ch, res_all, fs, win, R)
+    plot_clip(cdir, rgb, rows, series, pul, ch, res_all, fs, win, R); json.dump(dict(h=pul["P_motion"].tolist(), f=pul["f_axis"].tolist()), open(os.path.join(cdir, "motion_psd.json"), "w"))
     write_notes(cdir, res_all)
     if not keep_work:
         try: os.remove(meta["path"])
@@ -637,7 +654,7 @@ def plot_clip(cdir, rgb, rows, series, pul, ch, R, fs, win, ridge):
         a.fill_between(ph, r["wave_lo"], r["wave_hi"], color=COL[i % 10], alpha=.25); a.axhline(0, color="k", lw=.4); a.set_title(f"{r['name']}: {r['mean_w_native_px']:.0f}px\n{r['pp_pct']:.2f}% [{r['pp_ci'][0]:.2f},{r['pp_ci'][1]:.2f}]", fontsize=8)
         a.set_xlabel("cardiac phase", fontsize=7); a.tick_params(labelsize=6)
         if i == 0: a.set_ylabel("beat-avg, % of mean", fontsize=7)
-    fig.tight_layout(); fig.savefig(os.path.join(cdir, "summary.png"), dpi=110); plt.close(fig)
+    fig.tight_layout(); fig.savefig(os.path.join(cdir, "diagnostics.png"), dpi=100); plt.close(fig)
 
 def write_notes(cdir, R):
     p = R["pulse"]; L = [f"# {R['clip']}\n", f"Video {R['video']}: {R['info']['width']}x{R['info']['height']} @ {R['info']['fps']} fps, {R['info']['duration']:.1f} s, {R['info']['codec']}. ROI (fraction) {R['roi_fraction']}, work scale {R['work_scale']:.3f} (pixels below are native-resolution).\n",
@@ -711,7 +728,7 @@ def main():
     roi = tuple(float(x) for x in a.roi.split(",")); field = tuple(float(x) for x in a.field.split(",")) if a.field else (roi[0]+0.12*(roi[2]-roi[0]), roi[1]+0.12*(roi[3]-roi[1]), roi[2]-0.12*(roi[2]-roi[0]), roi[3]-0.12*(roi[3]-roi[1]))
     name = a.name or re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(a.video))[0]).strip("_")
     if a.review_only: return review(a.video, a.out, roi, a.scale, field, a.vessels, name, a.t)
-    run_clip(a.video, a.out, roi, a.scale, a.vessels, a.win, a.max_sec, a.keep_work, a.name)
+    run_clip(a.video, a.out, roi, a.scale, a.vessels, a.win, a.max_sec, a.keep_work, a.name, field)
 
 if __name__ == "__main__":
     main()
