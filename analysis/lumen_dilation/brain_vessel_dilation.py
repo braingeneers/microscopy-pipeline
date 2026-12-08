@@ -793,6 +793,8 @@ def write_notes(cdir, R):
 # ----------------------------------------------------------------------------- publication figures (read results.json only)
 VEIN_C = ["#08306b", "#2171b5", "#4292c6", "#9ecae1", "#6a51a3", "#9e9ac8"]
 ART_C = ["#7f2704", "#d94801", "#f16913", "#fdae6b", "#a63603", "#fdd0a2"]
+SHOW_MOTION_OVERLAY = os.environ.get("SHOW_MOTION_OVERLAY", "0") == "1"   # off by default: tissue motion and dilation are both cardiac, so regression cannot separate them
+
 def vessel_colours(vs):
     ci = {"vein": 0, "artery": 0}; out = []
     for v in vs:
@@ -814,7 +816,7 @@ def wave_stack(fig, cell, vs, cols, ids, ncyc=5, names=False):
     for r, i in enumerate(ids):
         v, c = vs[i], cols[i]; a = fig.add_subplot(gb[r, 0], sharex=axs[0] if axs else None); axs.append(a)
         a.fill_between(x5, f(v["wave_lo"]), f(v["wave_hi"]), color=c, alpha=0.3, lw=0); a.plot(x5, f(v["waveform"]), color=c, lw=1.0)
-        if "motion_regressed" in v: a.plot(x5, f(v["motion_regressed"]["waveform"]), color="k", lw=0.7, ls="--")
+        if SHOW_MOTION_OVERLAY and "motion_regressed" in v: a.plot(x5, f(v["motion_regressed"]["waveform"]), color="k", lw=0.7, ls="--")
         a.axhline(0, color="0.7", lw=0.4)
         m_ = max(np.nanmax(np.abs(np.r_[v["wave_lo"], v["wave_hi"]])), 0.02)*1.2; a.set_ylim(-m_, m_); a.set_xlim(0, ncyc)
         a.yaxis.set_major_locator(plt.MaxNLocator(3)); a.tick_params(labelsize=5.5, length=2); a.set_ylabel(f"{v['name'] if names else i+1}  (%)", fontsize=6, color=c, labelpad=1)
@@ -885,10 +887,10 @@ def figure_clip(cdir):
         det = v["verdict"] == "detected"
         a.errorbar(x, v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o", ms=4.5, color=c, mfc=c if det else "w", mew=0.9, elinewidth=0.9, capsize=1.5)
         a.plot([x-0.07, x+0.07], [v["null_p95"]]*2, "-", color="k", lw=1.2)
-        if "motion_regressed" in v: a.plot(x+0.0, v["motion_regressed"]["pp"], "D", ms=2.6, color="k", mfc="k", zorder=5)
+        if SHOW_MOTION_OVERLAY and "motion_regressed" in v: a.plot(x+0.0, v["motion_regressed"]["pp"], "D", ms=2.6, color="k", mfc="k", zorder=5)
         a.text(x, v["pp_ci"][1], str(i+1), fontsize=5.5, ha="center", va="bottom", color=c)
     a.set_xticks([1, 2]); a.set_xticklabels(["Artery", "Vein"]); a.set_xlim(0.4, 2.6); a.set_ylim(0, a.get_ylim()[1]*1.45); a.set_ylabel("Peak-to-peak dilation (% of diameter)")
-    a.plot([], [], "-", color="k", lw=1.2, label="Noise floor (null 95th pct)"); a.plot([], [], "D", color="k", ms=2.6, ls="", label="Motion-regressed"); a.plot([], [], "o", mfc="0.3", mec="0.3", ms=4, ls="", label="Detected"); a.plot([], [], "o", mfc="w", mec="0.3", ms=4, ls="", label="Upper bound only")
+    a.plot([], [], "-", color="k", lw=1.2, label="Noise floor (null 95th pct)"); (a.plot([], [], "D", color="k", ms=2.6, ls="", label="Motion-regressed") if SHOW_MOTION_OVERLAY else None); a.plot([], [], "o", mfc="0.3", mec="0.3", ms=4, ls="", label="Detected"); a.plot([], [], "o", mfc="w", mec="0.3", ms=4, ls="", label="Upper bound only")
     a.legend(fontsize=5.5, frameon=False, loc="upper right", handletextpad=0.3, borderaxespad=0); fig.text(0.735, 0.965, "c", fontsize=10, weight="bold", va="center")
     fig.text(0.02, 0.01, R["clip"], fontsize=5.5, color="0.35")
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(cdir, f"figure_{R['clip']}.{ext}"), **kw)
@@ -903,7 +905,7 @@ def figure_combined(out, R, order):
             x = k+(j-(len(vs)-1)/2)*0.1; det = v["verdict"] == "detected"
             a.errorbar(x, v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.6, color=c, mfc=c if det else "w", mew=0.8, elinewidth=0.7, capsize=0)
             a.plot([x-0.045, x+0.045], [v["null_p95"]]*2, "-", color="k", lw=1.0)
-            if "motion_regressed" in v: a.plot(x, v["motion_regressed"]["pp"], "D", ms=2.0, color="k")
+            if SHOW_MOTION_OVERLAY and "motion_regressed" in v: a.plot(x, v["motion_regressed"]["pp"], "D", ms=2.0, color="k")
         xt.append(k); xl.append(re.sub(r"Human_Brain_Pulsatality_Aug\d+_", "", r["clip"]).replace("_brain_no_audio", "")); k += 1
     a.set_xticks(xt); a.set_xticklabels(xl, rotation=35, ha="right"); a.set_ylabel("Peak-to-peak dilation (% of diameter)"); a.set_ylim(bottom=0)
     a.plot([], [], "o", color=VEIN_C[1], ls="", ms=3.6, label="Vein"); a.plot([], [], "s", color=ART_C[1], ls="", ms=3.6, label="Artery"); a.plot([], [], "-", color="k", lw=1, label="Noise floor"); a.plot([], [], "o", mfc="w", mec="0.3", ls="", ms=3.6, label="Upper bound only"); a.plot([], [], "D", color="k", ms=2.0, ls="", label="Motion-regressed")
@@ -915,7 +917,7 @@ def figure_combined(out, R, order):
             det = v["verdict"] == "detected"
             b.errorbar(v["mean_w_native_px"], v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.2, color=c, mfc=c if det else "w", mew=0.7, elinewidth=0.6)
             b.plot(v["mean_w_native_px"], v["null_p95"], "_", color="k", ms=4)
-            if "motion_regressed" in v: b.plot(v["mean_w_native_px"], v["motion_regressed"]["pp"], "D", ms=1.8, color="k")
+            if SHOW_MOTION_OVERLAY and "motion_regressed" in v: b.plot(v["mean_w_native_px"], v["motion_regressed"]["pp"], "D", ms=1.8, color="k")
     b.set_xscale("log"); b.set_xticks([20, 30, 50, 80]); b.set_xticklabels(["20", "30", "50", "80"]); b.minorticks_off(); b.set_xlabel("Mean diameter (native pixels)"); b.set_ylabel("Peak-to-peak dilation (% of diameter)"); b.set_ylim(bottom=0); fig.text(0.60, 0.96, "b", fontsize=10, weight="bold")
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(out, f"brain_dilation_summary.{ext}"), **kw)
     plt.close(fig)
