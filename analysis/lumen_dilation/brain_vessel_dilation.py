@@ -538,7 +538,7 @@ def pick_gif_vessels(rows):
     if u: sel.append(max(u, key=lambda v: v["mean_w_native_px"]))
     return sel
 
-def make_gifs(G, win, fs, sc, row, meas, phase, gdir, clip, speed_target=0.4, PW=500, PH=480):
+def make_gifs(G, win, fs, sc, row, meas, phase, gdir, clip, speed_target=0.4, PW=500, PH=480, max_bytes=11.5e6, raw_cmp=True):
     from PIL import Image
     import imageio_ffmpeg
     s0, s1 = win; m = meas["m"]; pct = np.array(meas["pct"], float); T = s1-s0
@@ -603,13 +603,13 @@ def make_gifs(G, win, fs, sc, row, meas, phase, gdir, clip, speed_target=0.4, PW
             pal = ims[len(ims)//2].quantize(colors=64, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
             q = [im.quantize(palette=pal, dither=Image.Dither.NONE) for im in ims]; gp = os.path.join(gdir, stem+".gif")
             q[0].save(gp, save_all=True, append_images=q[1:], duration=d*10, loop=0, optimize=False, disposal=1)
-            if os.path.getsize(gp) < 11.5e6: break
+            if os.path.getsize(gp) < max_bytes: break
             sc_ *= 0.8
         w = imageio_ffmpeg.write_frames(os.path.join(gdir, stem+".mp4"), (W0//2*2, H0//2*2), fps=ofps, codec="libx264", pix_fmt_in="bgr24", quality=6, macro_block_size=2); w.send(None)
         for f_ in fr_list: w.send(np.ascontiguousarray(f_[:H0//2*2, :W0//2*2]))
         w.close()
     save(frames, f"brain_video_waveform_{clip}_{row['name']}")
-    if typ == "artery": save(frames_cmp, f"brain_video_waveform_{clip}_{row['name']}_raw_vs_stabilised")
+    if typ == "artery" and raw_cmp: save(frames_cmp, f"brain_video_waveform_{clip}_{row['name']}_raw_vs_stabilised")
     print(f"  gif {row['name']}: cycles at t={(s0+i0)/fs:.1f}-{(s0+i1)/fs:.1f}s nan {nf:.2f} speed {speed:.2f}x", flush=True)
 
 
