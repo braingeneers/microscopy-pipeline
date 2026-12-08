@@ -491,7 +491,8 @@ def review(video, out, roi, scale, field_frac, vessels_json, name, t=None, n_vei
             Pm, _s = init_fit(Y, x); v["w_px_work"] = float(np.clip(np.median(Pm[:, 4]), 2.5, 80))
         v["colour"] = classify(rgb, v, sc); v["is_purple"] = v["colour"]["b_over_r"] > 1.0
         v["type_guess"] = "vein" if v["is_purple"] else "artery"; v["w_native_px"] = v["w_px_work"]/sc
-        v["confidence"] = ("medium" if v["w_native_px"] > 18 else "low") if v["is_purple"] else ("medium" if v["colour"]["b_over_r"] < 0.85 else "low")
+        if v.get("type_hint"): v["type_guess"] = v["type_hint"]; v["is_purple"] = v["type_hint"] == "vein"
+        v["confidence"] = "low" if v.get("type_hint") else ("medium" if v["w_native_px"] > 18 else "low") if v["is_purple"] else ("medium" if v["colour"]["b_over_r"] < 0.85 else "low")
     # native-resolution crop of the field, enlarged, with outlines
     bx0, by0 = int(fx0*info["width"]), int(fy0*info["height"]); bw, bh = int((fx1-fx0)*info["width"])//2*2, int((fy1-fy0)*info["height"])//2*2
     png = os.path.join(out, f"field_native_{name}.png")
@@ -509,7 +510,7 @@ def review(video, out, roi, scale, field_frac, vessels_json, name, t=None, n_vei
     fig.text(0.755, 0.97, f"{name}\nframe t={t:.0f}s native res, field crop\n(cyan = judged vein, yellow = judged artery;\nrectangle = segment +/- 1 diameter margin)\n\n"+"\n".join(lines), va="top", fontsize=9, family="monospace")
     fig.savefig(os.path.join(out, f"brain_roi_review_{name}.png"), dpi=100); plt.close(fig)
     jp = os.path.join(out, f"vessels_{name}.json")
-    json.dump([dict(name=v["name"], p0=[float(a) for a in v["p0"]], p1=[float(a) for a in v["p1"]], w_px_work=v["w_px_work"], w_fixed=v["w_px_work"], snap=False) for v in vs], open(jp, "w"), indent=1)
+    json.dump([dict(name=v["name"], p0=[float(a) for a in v["p0"]], p1=[float(a) for a in v["p1"]], w_px_work=v["w_px_work"], w_fixed=v["w_px_work"], snap=False, **({"type_hint": v["type_hint"]} if v.get("type_hint") else {})) for v in vs], open(jp, "w"), indent=1)
     print(f"review: {len(vs)} candidates -> brain_roi_review_{name}.png, {jp}"); print("\n".join(lines)); return vs
 
 # ----------------------------------------------------------------------------- driver
@@ -574,8 +575,9 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
         # classification
         v["w_px_work"] = mean_w; cl = classify(rgb, v, sc)
         purple = cl["b_over_r"] > 1.0
+        if v.get("type_hint"): purple = v["type_hint"] == "vein"
         typ = "vein" if purple else "artery"
-        conf = ("medium" if mean_w/sc > 18 else "low") if purple else ("medium" if cl["b_over_r"] < 0.85 else "low")
+        conf = "low" if v.get("type_hint") else ("medium" if mean_w/sc > 18 else "low") if purple else ("medium" if cl["b_over_r"] < 0.85 else "low")
         detected = (res["pp_pct"] > res["null_p95"]) and (res["pp_ci"][0] > res["null_median"]) and (res["split_wave_corr"] > 0.5 if np.isfinite(res["split_wave_corr"]) else False)
         upper = max(res["pp_ci"][1], res["null_p95"])
         row = dict(name=v["name"], p0=v["p0"], p1=v["p1"], type_guess=typ, type_confidence=conf, colour=cl, length_native_px=float(np.hypot(*(np.array(v["p1"])-np.array(v["p0"])))/sc),
