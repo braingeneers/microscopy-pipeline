@@ -25,6 +25,51 @@ import matplotlib.pyplot as plt
 DET_MIN_WIDTH = dict(artery=12.0, vein=25.0)     # native px (candidate eligibility, independent of the effect)
 
 
+def colour_supports(cl, typ):
+    """colour at the centre line supports the call: absolute B/R (vein > 1.0, artery < 0.85) OR clearly bluer (vein, centre B/R >= 1.10x the
+    adjacent-tissue B/R) / redder (artery, <= 0.90x) than the adjacent tissue. The relative test is needed because overall colour balance differs between clips."""
+    c, sd = np.array(cl["centre_rgb"]), np.array(cl["side_rgb"]); rel = (c[2]/(c[0]+1e-6))/(sd[2]/(sd[0]+1e-6)+1e-6); bor = cl["b_over_r"]
+    return bool((bor > 1.0 or rel >= 1.10) if typ == "vein" else (bor < 0.85 or rel <= 0.90)), float(rel)
+
+
+def rescore(R, ambiguous=None):
+    """(re)apply the confidence rule and selection from stored per-vessel statistics (no re-measurement).
+    The artery/vein call is the visual call made on the review image BEFORE measurement. Numeric colour (centre vs. adjacent tissue) does not separate the
+    types reliably (dark blue veins are darker, not bluer, than pale tissue), so it is only reported. Segments whose type could not be called
+    with confidence (wide magenta bands that are neither clearly red nor clearly blue-purple) are listed in `ambiguous` and are never eligible."""
+    if ambiguous is not None: R["ambiguous"] = sorted(ambiguous)
+    amb = set(R.get("ambiguous", []))
+    for v in R["vessels"]:
+        typ = v["type_guess"]; v["ambiguous"] = v["name"] in amb; v["type_confidence"] = "low" if v["ambiguous"] else "visual"
+        h = v["halves"]; hc = v["half_waveform_corr"]; rs = []
+        if not v["raw_detected_full"]: rs.append("full window fails raw rule")
+        for k in (0, 1):
+            if not h[k]["detected"]: rs.append(f"half {k+1} fails raw rule")
+        if not (np.isfinite(hc) and hc > 0.5): rs.append("half waveforms disagree (r=%.2f)" % hc)
+        if v["ambiguous"]: rs.append("artery/vein call ambiguous (magenta band / unclear colour)")
+        if v["mean_w_native_px"] < DET_MIN_WIDTH[typ]: rs.append("too narrow (%.0f px < %.0f)" % (v["mean_w_native_px"], DET_MIN_WIDTH[typ]))
+        if v["ok_fraction"] < 0.5: rs.append("fit valid in only %.0f%% of profiles" % (100*v["ok_fraction"]))
+        if v["glare_fraction"] > 0.05: rs.append("glare")
+        v["fail_reasons"] = rs; v["confident"] = rs == []
+    sel = []
+    for t in ("artery", "vein"): sel += sorted([r for r in R["vessels"] if r["confident"] and r["type_guess"] == t], key=lambda r: -r["quality"])[:3]
+    for r in R["vessels"]: r["shown_in_main_figure"] = r in sel
+    R["n_confident"] = {t: sum(r["confident"] and r["type_guess"] == t for r in R["vessels"]) for t in ("artery", "vein")}; R["shown"] = [r["name"] for r in sel]
+    return R
+
+
+def gif_picks(R):
+    """best artery and best vein by image quality among the plotted confident vessels, plus the next best of the rest."""
+    order = sorted([r for r in R["vessels"] if r.get("shown_in_main_figure")], key=lambda r: -r["quality"]); pick = []
+    for t in ("artery", "vein"):
+        c = [r for r in order if r["type_guess"] == t]
+        if c: pick.append(c[0])
+    for r in order:
+        if len(pick) >= 3: break
+        if r not in pick: pick.append(r)
+    return [r["name"] for r in pick]
+
+
 def prep_series(w, mean_d, fs, f_hr):
     y = highpass(fill_nan(w), fs, max(0.5, 0.5*f_hr))/mean_d*100; y[~np.isfinite(w)] = np.nan; return y
 
@@ -56,6 +101,7 @@ def main_clip(a):
     G, meta = decode_work(a.video, info, roi, scale, workdir, a.max_sec); sc = meta["scale"]; T = len(G)
     print(f"{name}: work {G.shape} scale {sc:.3f}", flush=True)
     ch = characterise(G, fs); good, dev, shs = frame_quality(ch, fs)
+    if a.gifs_only: a.win_start = json.load(open(os.path.join(cdir, "results.json")))["window_s"][0]
     if a.win_start is not None:
         s0 = int(a.win_start*fs); s1 = min(T, s0+int(a.win*fs)); win = (s0, s1)
     else:
@@ -68,6 +114,8 @@ def main_clip(a):
     subprocess.run([ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{tmid:.2f}", "-i", a.video, "-frames:v", "1", "-vf", f"crop={bw}:{bh}:{bx0}:{by0}", "-y", os.path.join(cdir, "field_native.png")], check=True)
     vs = json.load(open(a.vessels))
     for v in vs: v.setdefault("sigma", 3.0)
+    if a.gifs_only:
+        R0 = rescore(json.load(open(os.path.join(cdir, "results.json"))), [x for x in a.ambiguous.split(',') if x] if a.ambiguous else None); gnames = gif_picks(R0); vs = [v for v in vs if v["name"] in gnames]; print("  gifs for", gnames, flush=True)
     n = s1-s0; h = n//2; halves = [slice(0, h), slice(h, n)]
     good_win = good[s0:s1]
     _CTX.update(G=G, win=win, vs=vs, fs=fs, meta=meta)
@@ -134,6 +182,12 @@ def main_clip(a):
               f"h1 {hres[0]['pp_pct']:.2f}/{hres[0]['null_p95']:.2f}{'*' if hres[0]['detected'] else ''} h2 {hres[1]['pp_pct']:.2f}/{hres[1]['null_p95']:.2f}{'*' if hres[1]['detected'] else ''} "
               f"rh={hcorr:.2f} B/R={bor:.2f} q={quality:.2f} {'CONFIDENT' if row['confident'] else '; '.join(reasons)}", flush=True)
     meas_rows = [r for r in rows if not r.get("fit_failed")]
+    if a.gifs_only:
+        for r in meas_rows:
+            try: make_gifs(G, win, fs, sc, r, meas[r["name"]], phase, cdir, name, max_bytes=7.5e6, raw_cmp=False)
+            except Exception as e: print("  gif failed", r["name"], repr(e))
+        R0["gif_vessels"] = gnames; json.dump(R0, open(os.path.join(cdir, "results.json"), "w"), indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)); return
+    for r in meas_rows: r.setdefault("raw_detected_full", False)
     # selection: best 3 per type among confident, by image quality only
     sel = []
     for t in ("artery", "vein"):
@@ -145,6 +199,7 @@ def main_clip(a):
              n_candidates=len(vs), n_measured=len(meas_rows), vessels=meas_rows, failed_fit=[r for r in rows if r.get("fit_failed")],
              n_confident=dict(artery=sum(r["confident"] and r["type_guess"] == "artery" for r in meas_rows), vein=sum(r["confident"] and r["type_guess"] == "vein" for r in meas_rows)),
              shown=[r["name"] for r in sel], runtime_s=time.time()-t_start)
+    R = rescore(R, [x for x in a.ambiguous.split(',') if x]); sel = [r for r in R["vessels"] if r.get("shown_in_main_figure")]
     json.dump(R, open(os.path.join(cdir, "results.json"), "w"), indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
     json.dump(vs, open(os.path.join(cdir, "vessels.json"), "w"), indent=1)
     if a.save_series:
@@ -232,7 +287,7 @@ def combine(out):
          "2. All candidates of a clip are measured in the same analysis window with the unchanged width fit, beat-averaging, bootstrap and circular-shift null.",
          "3. Raw detection rule (as in brain_vessel_dilation.raw_verdict): p-p > 95th percentile of the time-shifted null, lower end of the bootstrap 95% CI > null median, and the split-profile waveform correlation > 0.5.",
          "4. CONFIDENT = the rule passes on the full window AND independently on each of the two time halves of the window (each half with its own null and bootstrap), "
-         "the two half waveforms correlate r > 0.5, the colour at the centre line supports the artery/vein call (B/R < 0.85 artery, > 1.0 vein), the mean width is >= 12 px (artery) / >= 25 px (vein), "
+         "the two half waveforms correlate r > 0.5, the artery/vein call is a clear visual call (segments on wide magenta bands whose type is unclear are excluded), the mean width is >= 12 px (artery) / >= 25 px (vein), "
          "valid fit in >= 50% of profiles and < 5% saturated profiles.",
          "5. Confident vessels are ranked by image quality only: mean of six 0-1 scores (centrality in the field, edge focus = 1 - blur sigma/(0.5 width), straightness of the fitted centre line, "
          "absence of glare, fit residual relative to edge contrast, fraction of valid frames). The effect size is never used for ranking. The top 3 arteries and top 3 veins are plotted; "
@@ -259,11 +314,12 @@ def main():
     ap.add_argument("video", nargs="?"); ap.add_argument("--out", default="."); ap.add_argument("--roi"); ap.add_argument("--field"); ap.add_argument("--vessels"); ap.add_argument("--name")
     ap.add_argument("--win", type=float, default=60.0); ap.add_argument("--win-start", type=float, default=None); ap.add_argument("--max-sec", type=float, default=None)
     ap.add_argument("--workers", type=int, default=1); ap.add_argument("--keep-work", action="store_true"); ap.add_argument("--no-gifs", action="store_true"); ap.add_argument("--save-series", action="store_true")
-    ap.add_argument("--combine", default=None); ap.add_argument("--replot", default=None)
+    ap.add_argument("--gifs-only", action="store_true"); ap.add_argument("--ambiguous", default=""); ap.add_argument("--combine", default=None); ap.add_argument("--replot", default=None)
     a = ap.parse_args()
     if a.combine: return combine(a.combine)
     if a.replot:
-        for f in glob.glob(os.path.join(a.replot, "clips", "*", "results.json")): figure(os.path.dirname(f), json.load(open(f)))
+        for f in glob.glob(os.path.join(a.replot, "clips", "*", "results.json")):
+            R = rescore(json.load(open(f)), [x for x in a.ambiguous.split(',') if x] if a.ambiguous else None); json.dump(R, open(f, "w"), indent=1); figure(os.path.dirname(f), R)
         return
     main_clip(a)
 
