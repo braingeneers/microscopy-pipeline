@@ -19,7 +19,7 @@ while True:
 fr=np.array(fr)
 BAD=[int(v) for v in os.environ.get("BADFRAMES","").split(",") if v!=""]; KEEP=np.array([i for i in range(len(fr)) if i not in BAD]); fr=fr[KEEP]
 F=fr.astype(np.float32); b,g,r=F[...,0],F[...,1],F[...,2]
-D=(g-np.minimum(b,r)) if g.mean()>r.mean() else (r-np.minimum(b,g)); T,H,W=D.shape; tt=KEEP.astype(float)
+D=(g-np.minimum(b,r)) if g.mean()>r.mean() else (r-np.minimum(b,g)); T,H,W=D.shape; tt=(KEEP-KEEP[0]).astype(float)
 m=gaussian_filter(D.mean(0),2); mid=int(np.argmin(gaussian_filter1d(m.mean(0),5)[W//2-120:W//2+120])+W//2-120)
 Sm=np.array([gaussian_filter(d,1.5) for d in D])
 ok_rows=np.ones(H,bool)

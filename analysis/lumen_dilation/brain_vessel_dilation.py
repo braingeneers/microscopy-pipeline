@@ -823,7 +823,7 @@ def wave_stack(fig, cell, vs, cols, ids, ncyc=5, names=False):
 
 def figure_supp(cdir):
     """waveforms of measured vessels not shown in the main figure (same format, labelled by vessel name)."""
-    R = json.load(open(os.path.join(cdir, "results.json"))); main, _ = select_main(R); rest_v = [v for i, v in enumerate(R["vessels"]) if i not in main]
+    R = normalise_types(json.load(open(os.path.join(cdir, "results.json")))); main, _ = select_main(R); rest_v = [v for i, v in enumerate(R["vessels"]) if i not in main]
     vs = rest_v; cols = vessel_colours(vs); rest = sorted(range(len(vs)), key=lambda i: (_vtype(vs[i]) != "artery", vs[i]["name"]))
     if not rest: return
     _style(); fig = plt.figure(figsize=(3.6, 0.9*len(rest)+0.6)); gs = fig.add_gridspec(1, 1, left=0.17, right=0.97, top=0.97, bottom=0.12)
@@ -848,8 +848,17 @@ def select_main(R):
         main += sorted([i for i, v in enumerate(vs) if _vtype(v) == t], key=lambda i: -score(vs[i]))[:3]
     return main, {i: float(score(vs[i])) for i in range(len(vs))}
 
+def normalise_types(R):
+    """artery/vein call = the call made on the ROI review image (name prefix Vn/Ar, colour rule or manual hint); confidence 'medium' only if the
+    colour at the centreline agrees (vein: B/R>1.0 and d>18 px; artery: B/R<0.85), otherwise 'low'."""
+    for v in R["vessels"]:
+        vein = v["name"].startswith("Vn"); bor = v["colour"]["b_over_r"]
+        v["type_guess"] = "vein" if vein else "artery"
+        v["type_confidence"] = "medium" if ((vein and bor > 1.0 and v["mean_w_native_px"] > 18) or ((not vein) and bor < 0.85)) else "low"
+    return R
+
 def figure_clip(cdir):
-    _style(); R = json.load(open(os.path.join(cdir, "results.json"))); main, scores = select_main(R)
+    _style(); R = normalise_types(json.load(open(os.path.join(cdir, "results.json")))); main, scores = select_main(R)
     for i, v in enumerate(R["vessels"]): v["shown_in_main_figure"] = i in main; v["quality_score"] = scores[i]
     R["selection_rule"] = SELECTION_RULE; json.dump(R, open(os.path.join(cdir, "results.json"), "w"), indent=1)
     write_notes(cdir, R)
@@ -876,7 +885,7 @@ def figure_clip(cdir):
         a.plot([x-0.07, x+0.07], [v["null_p95"]]*2, "-", color="k", lw=1.2)
         if "motion_regressed" in v: a.plot(x+0.0, v["motion_regressed"]["pp"], "D", ms=2.6, color="k", mfc="k", zorder=5)
         a.text(x, v["pp_ci"][1], str(i+1), fontsize=5.5, ha="center", va="bottom", color=c)
-    a.set_xticks([1, 2]); a.set_xticklabels(["Artery", "Vein"]); a.set_xlim(0.4, 2.6); a.set_ylim(bottom=0); a.set_ylabel("Peak-to-peak dilation (% of diameter)")
+    a.set_xticks([1, 2]); a.set_xticklabels(["Artery", "Vein"]); a.set_xlim(0.4, 2.6); a.set_ylim(0, a.get_ylim()[1]*1.45); a.set_ylabel("Peak-to-peak dilation (% of diameter)")
     a.plot([], [], "-", color="k", lw=1.2, label="Noise floor (null 95th pct)"); a.plot([], [], "D", color="k", ms=2.6, ls="", label="Motion-regressed"); a.plot([], [], "o", mfc="0.3", mec="0.3", ms=4, ls="", label="Detected"); a.plot([], [], "o", mfc="w", mec="0.3", ms=4, ls="", label="Upper bound only")
     a.legend(fontsize=5.5, frameon=False, loc="upper right", handletextpad=0.3, borderaxespad=0); fig.text(0.735, 0.965, "c", fontsize=10, weight="bold", va="center")
     fig.text(0.02, 0.01, R["clip"], fontsize=5.5, color="0.35")
@@ -887,22 +896,24 @@ def figure_combined(out, R, order):
     _style(); fig = plt.figure(figsize=(7.2, 3.6)); gs = fig.add_gridspec(1, 2, width_ratios=[1.5, 1], wspace=0.28, left=0.07, right=0.99, top=0.93, bottom=0.30)
     a = fig.add_subplot(gs[0]); xt, xl = [], []; k = 0; patients = []
     for r in sorted(R, key=lambda r: r["clip"]):
-        cols = vessel_colours(r["vessels"]); vs = r["vessels"]
+        vs = [v for v in r["vessels"] if v.get("shown_in_main_figure", True)]; cols = vessel_colours(vs)
         for j, (v, c) in enumerate(zip(vs, cols)):
             x = k+(j-(len(vs)-1)/2)*0.1; det = v["verdict"] == "detected"
             a.errorbar(x, v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.6, color=c, mfc=c if det else "w", mew=0.8, elinewidth=0.7, capsize=0)
             a.plot([x-0.045, x+0.045], [v["null_p95"]]*2, "-", color="k", lw=1.0)
+            if "motion_regressed" in v: a.plot(x, v["motion_regressed"]["pp"], "D", ms=2.0, color="k")
         xt.append(k); xl.append(re.sub(r"Human_Brain_Pulsatality_Aug\d+_", "", r["clip"]).replace("_brain_no_audio", "")); k += 1
     a.set_xticks(xt); a.set_xticklabels(xl, rotation=35, ha="right"); a.set_ylabel("Peak-to-peak dilation (% of diameter)"); a.set_ylim(bottom=0)
-    a.plot([], [], "o", color=VEIN_C[1], ls="", ms=3.6, label="Vein"); a.plot([], [], "s", color=ART_C[1], ls="", ms=3.6, label="Artery"); a.plot([], [], "-", color="k", lw=1, label="Noise floor"); a.plot([], [], "o", mfc="w", mec="0.3", ls="", ms=3.6, label="Upper bound only")
+    a.plot([], [], "o", color=VEIN_C[1], ls="", ms=3.6, label="Vein"); a.plot([], [], "s", color=ART_C[1], ls="", ms=3.6, label="Artery"); a.plot([], [], "-", color="k", lw=1, label="Noise floor"); a.plot([], [], "o", mfc="w", mec="0.3", ls="", ms=3.6, label="Upper bound only"); a.plot([], [], "D", color="k", ms=2.0, ls="", label="Motion-regressed")
     a.legend(fontsize=5.5, frameon=False, ncol=2, loc="upper right"); fig.text(0.005, 0.96, "a", fontsize=10, weight="bold")
     b = fig.add_subplot(gs[1])
     for r in R:
-        cols = vessel_colours(r["vessels"])
-        for v, c in zip(r["vessels"], cols):
+        vs = [v for v in r["vessels"] if v.get("shown_in_main_figure", True)]; cols = vessel_colours(vs)
+        for v, c in zip(vs, cols):
             det = v["verdict"] == "detected"
             b.errorbar(v["mean_w_native_px"], v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.2, color=c, mfc=c if det else "w", mew=0.7, elinewidth=0.6)
             b.plot(v["mean_w_native_px"], v["null_p95"], "_", color="k", ms=4)
+            if "motion_regressed" in v: b.plot(v["mean_w_native_px"], v["motion_regressed"]["pp"], "D", ms=1.8, color="k")
     b.set_xscale("log"); b.set_xlabel("Mean diameter (native pixels)"); b.set_ylabel("Peak-to-peak dilation (% of diameter)"); b.set_ylim(bottom=0); fig.text(0.60, 0.96, "b", fontsize=10, weight="bold")
     for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(out, f"brain_dilation_summary.{ext}"), **kw)
     plt.close(fig)
