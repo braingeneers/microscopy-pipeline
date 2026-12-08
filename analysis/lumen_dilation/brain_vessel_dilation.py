@@ -603,6 +603,8 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
     json.dump([dict(name=r["name"], p0=r["p0"], p1=r["p1"]) for r in rows], open(os.path.join(cdir, "vessels.json"), "w"))
     plot_clip(cdir, rgb, rows, series, pul, ch, res_all, fs, win, R); json.dump(dict(h=pul["P_motion"].tolist(), f=pul["f_axis"].tolist()), open(os.path.join(cdir, "motion_psd.json"), "w"))
     write_notes(cdir, res_all)
+    try: figure_clip(cdir)
+    except Exception as e: print("figure_clip failed:", repr(e))
     if not keep_work:
         try: os.remove(meta["path"])
         except OSError: pass
@@ -667,6 +669,86 @@ def write_notes(cdir, R):
         L.append(f"| {r['name']} | {r['type_guess']} ({r['type_confidence']}) | {r['mean_w_native_px']:.1f} | {r['pp_pct']:.2f} [{r['pp_ci'][0]:.2f}, {r['pp_ci'][1]:.2f}] | {r['null_p95']:.2f} | {r['split_wave_corr']:.2f} | {r['coh_AB_hr']:.2f} | {r['verdict']} |")
     open(os.path.join(cdir, "notes.md"), "w").write("\n".join(L)+"\n")
 
+
+# ----------------------------------------------------------------------------- publication figures (read results.json only)
+VEIN_C = ["#08306b", "#2171b5", "#4292c6", "#9ecae1", "#6a51a3", "#9e9ac8"]
+ART_C = ["#7f2704", "#d94801", "#f16913", "#fdae6b", "#a63603", "#fdd0a2"]
+def vessel_colours(vs):
+    ci = {"vein": 0, "artery": 0}; out = []
+    for v in vs:
+        t = v["type_guess"].split()[0]; t = "vein" if t.startswith("vein") else "artery"
+        pal = VEIN_C if t == "vein" else ART_C; out.append(pal[ci[t] % len(pal)]); ci[t] += 1
+    return out
+
+def _style():
+    plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"], "font.size": 7, "axes.linewidth": 0.6,
+                         "axes.spines.top": False, "axes.spines.right": False, "xtick.major.width": 0.6, "ytick.major.width": 0.6, "pdf.fonttype": 42})
+
+def _vtype(v): return "vein" if v["type_guess"].startswith("vein") else "artery"
+
+def figure_clip(cdir):
+    _style(); R = json.load(open(os.path.join(cdir, "results.json"))); vs = R["vessels"]; cols = vessel_colours(vs); sc = R["work_scale"]
+    cx, cy, cw, ch = R["crop"]; bx0, by0, bw, bh = R["field_origin_native"]
+    img = cv2.cvtColor(cv2.imread(os.path.join(cdir, "field_native.png")), cv2.COLOR_BGR2RGB)
+    n = max(len(vs), 1); fig = plt.figure(figsize=(7.2, 3.9))
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.55, 1.0, 0.8], wspace=0.28, left=0.02, right=0.99, top=0.95, bottom=0.12)
+    ax = fig.add_subplot(gs[0]); ax.imshow(img, extent=[bx0, bx0+bw, by0+bh, by0]); ax.set_xlim(bx0, bx0+bw); ax.set_ylim(by0+bh, by0); ax.axis("off")
+    for i, (v, c) in enumerate(zip(vs, cols)):
+        p0 = np.array(v["p0"])/sc+[cx, cy]; p1 = np.array(v["p1"])/sc+[cx, cy]; t = (p1-p0)/np.hypot(*(p1-p0)); nn = np.array([-t[1], t[0]])
+        Hn = 1.5*v["mean_w_native_px"]+4/sc; poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn])
+        ax.plot(poly[:, 0], poly[:, 1], "-", color=c, lw=0.7); ax.text(*(p0+nn*(Hn+8)), str(i+1), color=c, fontsize=7, weight="bold", ha="center", va="center", bbox=dict(fc="w", ec="none", pad=0.6, alpha=0.7))
+    fig.text(0.02, 0.965, "a", fontsize=10, weight="bold", va="center")
+    gb = gs[1].subgridspec(n, 1, hspace=0.12); allv = [np.array(v["wave_hi"]) for v in vs]+[np.array(v["wave_lo"]) for v in vs]
+    lim = max(0.1, np.nanmax(np.abs(np.concatenate(allv))))*1.15 if allv else 1
+    ph = (np.arange(NB)+0.5)/NB; x5 = np.arange(0, 5, 1/64); xp = np.r_[ph-1, ph, ph+1]
+    for i, (v, c) in enumerate(zip(vs, cols)):
+        a = fig.add_subplot(gb[i, 0]); f = lambda y: np.interp(x5 % 1, np.sort(xp), np.tile(np.array(y), 3)[np.argsort(xp)])
+        wv, lo, hi = f(v["waveform"]), f(v["wave_lo"]), f(v["wave_hi"])
+        a.fill_between(x5, lo, hi, color=c, alpha=0.3, lw=0); a.plot(x5, wv, color=c, lw=1.0); a.axhline(0, color="0.6", lw=0.4)
+        a.set_ylim(-lim, lim); a.set_xlim(0, 5); a.set_ylabel(str(i+1), rotation=0, labelpad=6, va="center", color=c, weight="bold", fontsize=7)
+        a.tick_params(labelsize=6, length=2); a.spines["bottom"].set_visible(i == n-1)
+        if i < n-1: a.set_xticks([])
+        if i == n//2: a.text(-0.2, 0.5, "Diameter change (% of mean)", rotation=90, transform=a.transAxes, ha="center", va="center", fontsize=7)
+    a.set_xlabel("Cardiac cycles"); fig.text(0.40, 0.965, "b", fontsize=10, weight="bold", va="center")
+    a = fig.add_subplot(gs[2]); groups = {"artery": 1, "vein": 2}; cnt = {"artery": 0, "vein": 0}
+    nt = {k: sum(_vtype(v) == k for v in vs) for k in groups}
+    for i, (v, c) in enumerate(zip(vs, cols)):
+        t = _vtype(v); k = cnt[t]; cnt[t] += 1; x = groups[t]+(k-(nt[t]-1)/2)*0.16
+        det = v["verdict"] == "detected"
+        a.errorbar(x, v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o", ms=4.5, color=c, mfc=c if det else "w", mew=0.9, elinewidth=0.9, capsize=1.5)
+        a.plot([x-0.07, x+0.07], [v["null_p95"]]*2, "-", color="k", lw=1.2)
+        a.text(x, v["pp_ci"][1], str(i+1), fontsize=5.5, ha="center", va="bottom", color=c)
+    a.set_xticks([1, 2]); a.set_xticklabels(["Artery", "Vein"]); a.set_xlim(0.4, 2.6); a.set_ylim(bottom=0); a.set_ylabel("Peak-to-peak dilation (% of diameter)")
+    a.plot([], [], "-", color="k", lw=1.2, label="Noise floor (null 95th pct)"); a.plot([], [], "o", mfc="0.3", mec="0.3", ms=4, ls="", label="Detected"); a.plot([], [], "o", mfc="w", mec="0.3", ms=4, ls="", label="Upper bound only")
+    a.legend(fontsize=5.5, frameon=False, loc="upper right", handletextpad=0.3, borderaxespad=0); fig.text(0.735, 0.965, "c", fontsize=10, weight="bold", va="center")
+    fig.text(0.02, 0.01, R["clip"], fontsize=5.5, color="0.35")
+    for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(cdir, f"figure_{R['clip']}.{ext}"), **kw)
+    plt.close(fig)
+
+def figure_combined(out, R, order):
+    _style(); fig = plt.figure(figsize=(7.2, 3.6)); gs = fig.add_gridspec(1, 2, width_ratios=[1.5, 1], wspace=0.28, left=0.07, right=0.99, top=0.93, bottom=0.30)
+    a = fig.add_subplot(gs[0]); xt, xl = [], []; k = 0; patients = []
+    for r in sorted(R, key=lambda r: r["clip"]):
+        cols = vessel_colours(r["vessels"]); vs = r["vessels"]
+        for j, (v, c) in enumerate(zip(vs, cols)):
+            x = k+(j-(len(vs)-1)/2)*0.1; det = v["verdict"] == "detected"
+            a.errorbar(x, v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.6, color=c, mfc=c if det else "w", mew=0.8, elinewidth=0.7, capsize=0)
+            a.plot([x-0.045, x+0.045], [v["null_p95"]]*2, "-", color="k", lw=1.0)
+        xt.append(k); xl.append(re.sub(r"Human_Brain_Pulsatality_Aug\d+_", "", r["clip"]).replace("_brain_no_audio", "")); k += 1
+    a.set_xticks(xt); a.set_xticklabels(xl, rotation=35, ha="right"); a.set_ylabel("Peak-to-peak dilation (% of diameter)"); a.set_ylim(bottom=0)
+    a.plot([], [], "o", color=VEIN_C[1], ls="", ms=3.6, label="Vein"); a.plot([], [], "s", color=ART_C[1], ls="", ms=3.6, label="Artery"); a.plot([], [], "-", color="k", lw=1, label="Noise floor"); a.plot([], [], "o", mfc="w", mec="0.3", ls="", ms=3.6, label="Upper bound only")
+    a.legend(fontsize=5.5, frameon=False, ncol=2, loc="upper right"); fig.text(0.005, 0.96, "a", fontsize=10, weight="bold")
+    b = fig.add_subplot(gs[1])
+    for r in R:
+        cols = vessel_colours(r["vessels"])
+        for v, c in zip(r["vessels"], cols):
+            det = v["verdict"] == "detected"
+            b.errorbar(v["mean_w_native_px"], v["pp_pct"], yerr=[[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]], fmt="o" if _vtype(v) == "vein" else "s", ms=3.2, color=c, mfc=c if det else "w", mew=0.7, elinewidth=0.6)
+            b.plot(v["mean_w_native_px"], v["null_p95"], "_", color="k", ms=4)
+    b.set_xscale("log"); b.set_xlabel("Mean diameter (native pixels)"); b.set_ylabel("Peak-to-peak dilation (% of diameter)"); b.set_ylim(bottom=0); fig.text(0.60, 0.96, "b", fontsize=10, weight="bold")
+    for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(out, f"brain_dilation_summary.{ext}"), **kw)
+    plt.close(fig)
+
 # ----------------------------------------------------------------------------- combine
 def combine(out):
     files = sorted(glob.glob(os.path.join(out, "clips", "*", "results.json"))); R = [json.load(open(f)) for f in files]
@@ -700,7 +782,7 @@ def combine(out):
              "; ".join(f"{v['name']}:{v['type_guess'].split()[0][:4]} {v['mean_w_native_px']:.0f}px {v['pp_pct']:.2f}%{'*' if v['verdict']=='detected' else ''}" for v in r["vessels"])] for n, r in zip(names, order)]
     tb = ax.table(cellText=rows, colLabels=["clip", "patient", "HR/min", "usability", "detected", "vessel: type diam px p-p% (* detected)"], loc="center", cellLoc="left", colWidths=[.13, .05, .05, .06, .06, .65])
     tb.auto_set_font_size(False); tb.set_fontsize(6.5); tb.scale(1, 2.2)
-    fig.tight_layout(); fig.savefig(os.path.join(out, "brain_dilation_summary.png"), dpi=110); plt.close(fig)
+    fig.tight_layout(); fig.savefig(os.path.join(out, "combined_diagnostics.png"), dpi=110); plt.close(fig); figure_combined(out, R, order)
     typ = {}
     for r in R:
         for v in r["vessels"]:
@@ -724,9 +806,12 @@ def main():
     ap.add_argument("--vessels", default=None, help="JSON list of {name,p0:[x,y],p1:[x,y]} in work-pixel coords (from a previous run's vessels.json)")
     ap.add_argument("--win", type=float, default=60.0, help="analysis window length (s)"); ap.add_argument("--max-sec", type=float, default=None)
     ap.add_argument("--field", default=None, help="central surgical-field box x0,y0,x1,y1 as frame fractions (vessels are only taken inside it)"); ap.add_argument("--review-only", action="store_true"); ap.add_argument("--t", type=float, default=None)
-    ap.add_argument("--keep-work", action="store_true"); ap.add_argument("--name", default=None); ap.add_argument("--combine", default=None)
+    ap.add_argument("--keep-work", action="store_true"); ap.add_argument("--name", default=None); ap.add_argument("--combine", default=None); ap.add_argument("--replot", default=None, help="out dir: redraw per-clip figures from results.json")
     a = ap.parse_args()
     if a.combine: return combine(a.combine)
+    if a.replot:
+        for f in glob.glob(os.path.join(a.replot, "clips", "*", "results.json")): figure_clip(os.path.dirname(f))
+        return
     roi = tuple(float(x) for x in a.roi.split(",")); field = tuple(float(x) for x in a.field.split(",")) if a.field else (roi[0]+0.12*(roi[2]-roi[0]), roi[1]+0.12*(roi[3]-roi[1]), roi[2]-0.12*(roi[2]-roi[0]), roi[3]-0.12*(roi[3]-roi[1]))
     name = a.name or re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(a.video))[0]).strip("_")
     if a.review_only: return review(a.video, a.out, roi, a.scale, field, a.vessels, name, a.t)
