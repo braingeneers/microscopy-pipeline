@@ -44,7 +44,9 @@ def fitx(x):
     return 2*np.hypot(beta[2],beta[3]),1-(res@res)/(r0@r0),Xd@beta,res,beta
 def winseries(side,y0,sig):
     rows=np.arange(y0,y0+40); arr=(Wd if sig=="w" else It)[side][:,rows]
-    if (not ok_rows[rows].all()) or np.isnan(arr).any(): return None
+    if not ok_rows[rows].all(): return None
+    valid=np.isfinite(arr)
+    if (valid.mean(1)<0.5).any() or valid.mean()<0.7: return None      # need >=50 % of rows valid in every frame, >=70 % overall
     x=np.nanmean(arr,1); return 100*(x/x.mean()-1)
 cands={s:[y0 for y0 in range(60,H-100,20) if winseries(s,y0,"w") is not None and winseries(s,y0,"i") is not None] for s in "LR"}
 def clean(s_,y0):
