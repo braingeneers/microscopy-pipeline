@@ -178,7 +178,7 @@ def ridge_map(g, sigmas=(1.5, 2.2, 3.2, 4.5, 6.5)):
         up = r > R; R[up] = r[up]; S[up] = s
     return R, S
 
-def auto_vessels(gmean, rgb, n_large=2, n_med=2, n_small=2, edge=20):
+def auto_vessels(gmean, rgb, field=None, n_vein=4, n_art=4, edge=20, bor_thr=0.80):
     from skimage.morphology import skeletonize
     from skimage.filters import apply_hysteresis_threshold
     from skimage.measure import label
@@ -187,6 +187,7 @@ def auto_vessels(gmean, rgb, n_large=2, n_med=2, n_small=2, edge=20):
     glare = cv2.dilate((gmean >= 245).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
     bright_tissue = cv2.GaussianBlur(gmean.astype(np.float32), (0, 0), 20) > 60
     valid &= ~glare & bright_tissue
+    if field is not None: valid &= field
     hi = np.percentile(R[valid], 98.5); lo = np.percentile(R[valid], 92)
     mask = apply_hysteresis_threshold(R, lo, hi) & valid
     sk = skeletonize(mask)
@@ -213,18 +214,24 @@ def auto_vessels(gmean, rgb, n_large=2, n_med=2, n_small=2, edge=20):
         p0, p1 = best[1], best[2]; ln = np.hypot(*(p1-p0))
         if ln < 20: continue
         cands.append(dict(strength=best[0], p0=p0.tolist(), p1=p1.tolist(), sigma=sg, rms=best[3], length=float(ln)))
-    # size bins by ridge sigma, non-max suppression
-    def pick(cs, n, chosen):
+    # colour classify, then pick veins (purple) and arteries (red) spread over sizes inside the field
+    for c in cands:
+        c["w_px_work"] = 2.2*c["sigma"]; c["colour"] = classify(rgb, c, 1.0); c["is_purple"] = c["colour"]["b_over_r"] > bor_thr
+        if field is not None:
+            for q in (c["p0"], c["p1"]):
+                x, y = int(round(q[0])), int(round(q[1]))
+                if not field[min(max(y, 0), field.shape[0]-1), min(max(x, 0), field.shape[1]-1)]: c["strength"] = 0
+    cands = [c for c in cands if c["strength"] > 0]
+    def pick(cs, n):
         out = []
         for c in sorted(cs, key=lambda c: -c["strength"]*np.sqrt(c["length"])):
             mid = (np.array(c["p0"])+np.array(c["p1"]))/2
-            if all(np.hypot(*(mid-(np.array(o["p0"])+np.array(o["p1"]))/2)) > 40 for o in chosen+out): out.append(c)
-            if len(out) >= n: break
-        return out
-    chosen = []
-    for rng, n in (((4.0, 99), n_large), ((2.6, 4.0), n_med), ((0, 2.6), n_small)):
-        chosen += pick([c for c in cands if rng[0] < c["sigma"] <= rng[1]], n, chosen)
-    for i, c in enumerate(chosen): c["name"] = f"V{i+1}"
+            if all(np.hypot(*(mid-(np.array(o["p0"])+np.array(o["p1"]))/2)) > 45 for o in out): out.append(c)
+            if len(out) >= 3*n: break
+        out = sorted(out, key=lambda c: -c["sigma"])
+        return [out[i] for i in np.unique(np.linspace(0, len(out)-1, n).round().astype(int))] if len(out) > n else out
+    chosen = pick([c for c in cands if c["is_purple"]], n_vein)+pick([c for c in cands if not c["is_purple"]], n_art)
+    for i, c in enumerate(chosen): c["name"] = f"{'Vn' if c['is_purple'] else 'Ar'}{i+1}"
     return chosen, R
 
 def order_path(xs, ys):
@@ -312,7 +319,7 @@ def measure_vessel(G, win, v, fs, meta, H=None, save_dbg=None):
     s0, s1 = win; T = s1-s0
     p0, p1 = np.array(v["p0"], float), np.array(v["p1"], float); Ls = np.hypot(*(p1-p0)); t = (p1-p0)/Ls; n = np.array([-t[1], t[0]])
     w0 = v.get("w_px_work", 2.4*v.get("sigma", 3.0)); w0 = max(w0, 2.5)
-    H = H or float(np.clip(1.6*w0+8, 12, 45)); x = np.arange(-H, H+1e-6, 0.5)
+    H = H or float(np.clip(1.5*w0+4, 10, 60)); x = np.arange(-H, H+1e-6, 0.5)
     sp = 2.0; ctr = np.arange(1.0, Ls-1.0, sp); npr = len(ctr)
     if npr < 8: raise ValueError("segment too short")
     pad = int(H+12); xs = np.array([p0[0], p1[0]]); ys = np.array([p0[1], p1[1]])
