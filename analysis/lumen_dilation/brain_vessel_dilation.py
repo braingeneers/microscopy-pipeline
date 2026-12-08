@@ -335,7 +335,7 @@ def measure_vessel(G, win, v, fs, meta, H=None, save_dbg=None):
     p0, p1 = np.array(v["p0"], float), np.array(v["p1"], float); Ls = np.hypot(*(p1-p0)); t = (p1-p0)/Ls; n = np.array([-t[1], t[0]])
     w0 = v.get("w_px_work", 2.4*v.get("sigma", 3.0)); w0 = max(w0, 2.5)
     H = H or float(np.clip(1.5*w0+4, 10, 60)); x = np.arange(-H, H+1e-6, 0.5)
-    sp = 2.0; ctr = np.arange(1.0, Ls-1.0, sp); npr = len(ctr)
+    sp = 3.0; ctr = np.arange(1.0, Ls-1.0, sp); npr = len(ctr)
     if npr < 8: raise ValueError("segment too short")
     pad = int(H+12); xs = np.array([p0[0], p1[0]]); ys = np.array([p0[1], p1[1]])
     px0 = int(max(xs.min()-pad, 0)); py0 = int(max(ys.min()-pad, 0)); px1 = int(min(xs.max()+pad, G.shape[2])); py1 = int(min(ys.max()+pad, G.shape[1]))
@@ -362,8 +362,8 @@ def measure_vessel(G, win, v, fs, meta, H=None, save_dbg=None):
     Pfix = np.empty((N, 6)); rfix = np.empty(N); Pfree = np.empty((N, 6)); rfree = np.empty(N)
     for a in range(0, N, 30000):
         sl = slice(a, a+30000)
-        Pfix[sl], rfix[sl] = fit_profiles(Yf[sl], x, Pinit[sl], False)
-        Pfree[sl], rfree[sl] = fit_profiles(Yf[sl], x, Pfix[sl], True)
+        Pfix[sl], rfix[sl] = fit_profiles(Yf[sl], x, Pinit[sl], False, iters=8)
+        Pfree[sl], rfree[sl] = fit_profiles(Yf[sl], x, Pfix[sl], True, iters=5)
     wg, wh = edge_metrics(Yf, x, c0, w_mean)
     R = lambda a: a.reshape(T, npr)
     # reject: glare, fit failure (rms residual > 3x median), width at bound, tracking failure
@@ -371,7 +371,7 @@ def measure_vessel(G, win, v, fs, meta, H=None, save_dbg=None):
     out = dict(npr=npr, x=x, w=np.where(okp, R(Pfix[:, 4]), np.nan), c=np.where(okp, R(Pfix[:, 3]), np.nan), wfree=np.where(okp, R(Pfree[:, 4]), np.nan),
                sg=np.where(okp, R(Pfree[:, 5]), np.nan), A=np.where(okp, R(Pfix[:, 2]), np.nan), b=np.where(okp, R(Pfix[:, 0]), np.nan),
                wg=np.where(okp, R(wg), np.nan), wh=np.where(okp, R(wh), np.nan), shift=sh, ecc=cc, sat_frac=float(sat.mean()), ok_frac=float(okp.mean()),
-               sigma_fixed=sg0, w_mean=w_mean, mean_profile=mY, Pm=Pm, patch=(px0, py0, px1, py1), resid_rms=float(rm_med), H=H)
+               sigma_fixed=sg0, w_mean=w_mean, mean_profile=mY, kymo=np.nanmean(Y, 1), Pm=Pm, patch=(px0, py0, px1, py1), resid_rms=float(rm_med), H=H)
     if save_dbg: np.save(save_dbg, mY)
     return out
 
@@ -513,8 +513,96 @@ def review(video, out, roi, scale, field_frac, vessels_json, name, t=None, n_vei
     json.dump([dict(name=v["name"], p0=[float(a) for a in v["p0"]], p1=[float(a) for a in v["p1"]], w_px_work=v["w_px_work"], w_fixed=v["w_px_work"], snap=False, **({"type_hint": v["type_hint"]} if v.get("type_hint") else {})) for v in vs], open(jp, "w"), indent=1)
     print(f"review: {len(vs)} candidates -> brain_roi_review_{name}.png, {jp}"); print("\n".join(lines)); return vs
 
+
+# ----------------------------------------------------------------------------- GIF / MP4 per vessel
+def pick_gif_vessels(rows):
+    """best artery, best vein (largest p-p / noise floor, detected first), plus one 'upper bound only' vessel."""
+    ratio = lambda v: v["pp_pct"]/max(v["null_p95"], 1e-6)
+    sel = []
+    for t in ("artery", "vein"):
+        c = [v for v in rows if _vtype(v) == t]; d = [v for v in c if v["verdict"] == "detected"]
+        if c: sel.append(max(d or c, key=ratio))
+    u = [v for v in rows if v["verdict"] != "detected" and v not in sel]
+    if u: sel.append(max(u, key=lambda v: v["mean_w_native_px"]))
+    return sel
+
+def make_gifs(G, win, fs, sc, row, meas, phase, gdir, clip, speed_target=0.4, PW=500, PH=480):
+    from PIL import Image
+    import imageio_ffmpeg
+    s0, s1 = win; m = meas["m"]; pct = np.array(meas["pct"], float); T = s1-s0
+    up = np.unwrap(phase); beat = np.floor((up-up[0])/(2*np.pi)).astype(int); starts = [int(np.argmax(beat == b)) for b in range(beat.max()+1)]
+    best = None
+    for k in range(len(starts)-5):
+        i0, i1 = starts[k], starts[k+5]; nf = np.isnan(pct[i0:i1]).mean()
+        if best is None or nf < best[0] - 1e-9: best = (nf, i0, i1)
+    nf, i0, i1 = best; idx = np.arange(i0, i1); n = len(idx)
+    p0, p1 = np.array(row["p0"], float), np.array(row["p1"], float); Ls = np.hypot(*(p1-p0)); t = (p1-p0)/Ls; nn = np.array([-t[1], t[0]]); Cm = (p0+p1)/2
+    H = m["H"]; k = PW/(2*H); u = (np.arange(PW)-PW/2+0.5)/k; v = (np.arange(PH)-PH/2+0.5)/k
+    base_x = (Cm[0]+nn[0]*u[None]+t[0]*v[:, None]).astype(np.float32); base_y = (Cm[1]+nn[1]*u[None]+t[1]*v[:, None]).astype(np.float32)
+    sh = np.stack([fill_nan(m["shift"][:, 0]), fill_nan(m["shift"][:, 1])], 1)
+    # raw axis-aligned crop (no rotation, no stabilisation, no filtering) of the same size in work px
+    ax_ = (np.arange(PW)-PW/2+0.5)/k; ay_ = (np.arange(PH)-PH/2+0.5)/k
+    rawx = (Cm[0]+ax_[None]+0*ay_[:, None]).astype(np.float32); rawy = (Cm[1]+0*ax_[None]+ay_[:, None]).astype(np.float32)
+    f0 = np.asarray(G[s0+i0]).astype(np.float32); ref = cv2.remap(f0, base_x+sh[i0, 0], base_y+sh[i0, 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    lo, hi = np.percentile(ref, 1), np.percentile(ref, 99)
+    to8 = lambda a: np.clip((a-lo)/(hi-lo+1e-6)*255, 0, 255).astype(np.uint8)
+    # per-frame edge positions (profile coordinates) averaged over profiles
+    cc = np.nanmean(m["c"], 1); ww = np.nanmean(m["w"], 1); cc = fill_nan(cc); ww = fill_nan(ww)
+    # kymograph panel
+    K = m["kymo"][i0:i1]; x = m["x"]; KW = 300; kl, kh = np.percentile(K, 1), np.percentile(K, 99)
+    kim = cv2.resize(np.clip((K-kl)/(kh-kl+1e-6)*255, 0, 255).astype(np.uint8), (KW, PH), interpolation=cv2.INTER_CUBIC); kbgr = cv2.cvtColor(kim, cv2.COLOR_GRAY2BGR)
+    kx = lambda pos: (pos-x[0])/(x[-1]-x[0])*(KW-1); ky = lambda i: (i+0.5)/n*PH
+    pl = np.array([[kx(cc[i0+i]-ww[i0+i]/2), ky(i)] for i in range(n)], np.float32); pr = np.array([[kx(cc[i0+i]+ww[i0+i]/2), ky(i)] for i in range(n)], np.float32)
+    cv2.polylines(kbgr, [pl.astype(np.int32)], False, (255, 255, 0), 1, cv2.LINE_AA); cv2.polylines(kbgr, [pr.astype(np.int32)], False, (255, 255, 0), 1, cv2.LINE_AA)
+    # waveform panel (matplotlib, static) + cursor mapping
+    _style(); typ = _vtype(row); col = (VEIN_C if typ == "vein" else ART_C)[1]
+    fig, a = plt.subplots(figsize=(4.6, 4.8), dpi=100); cyc = (up[idx]-up[i0])/(2*np.pi)
+    ph = (np.arange(NB)+0.5)/NB; xp = np.r_[ph-1, ph, ph+1]; o = np.argsort(xp); f = lambda y, xx: np.interp(xx % 1, xp[o], np.tile(np.array(y), 3)[o])
+    xx = np.linspace(0, 5, 321); xx_mod = xx
+    a.fill_between(xx, f(row["wave_lo"], xx), f(row["wave_hi"], xx), color=col, alpha=0.22, lw=0); a.plot(xx, f(row["waveform"], xx), color=col, alpha=0.55, lw=1.2)
+    a.plot(cyc, pct[idx], color="k", lw=0.7); a.axhline(0, color="0.7", lw=0.4)
+    a.set_xlim(0, 5); a.set_xlabel("Cardiac cycles"); a.set_ylabel("Diameter change (% of mean)"); fig.subplots_adjust(left=0.2, right=0.96, top=0.97, bottom=0.12)
+    fig.canvas.draw(); wimg = cv2.cvtColor(np.asarray(fig.canvas.buffer_rgba())[..., :3].copy(), cv2.COLOR_RGB2BGR); wimg = cv2.resize(wimg, (460, PH))
+    x_px = lambda c: a.transData.transform((c, 0))[0]*460/fig.canvas.get_width_height()[0]; ytop, ybot = a.transAxes.transform((0, 1))[1], a.transAxes.transform((0, 0))[1]
+    Hf = fig.canvas.get_width_height()[1]; y0p, y1p = int((Hf-ytop)*PH/Hf), int((Hf-ybot)*PH/Hf); plt.close(fig)
+    # fps / speed
+    cands = [(d, 100.0/d) for d in (3, 4, 5, 6)]; d, ofps = min(cands, key=lambda c: abs(c[1]-speed_target*fs)); speed = ofps/fs
+    seg_rows = (int(PH/2-Ls/2*k), int(PH/2+Ls/2*k)); edge_col = (255, 255, 0)
+    def label(img, i):
+        cv2.putText(img, f"{speed:.2f}x  t = {(s0+idx[i])/fs:6.2f} s", (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    frames = []; frames_cmp = []
+    for i, fi in enumerate(idx):
+        fr = np.asarray(G[s0+fi]).astype(np.float32)
+        st = cv2.remap(fr, base_x+sh[fi, 0], base_y+sh[fi, 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE); sb = cv2.cvtColor(to8(st), cv2.COLOR_GRAY2BGR)
+        rw = cv2.cvtColor(to8(cv2.remap(fr, rawx, rawy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)), cv2.COLOR_GRAY2BGR)
+        r0, r1 = seg_rows; cv2.rectangle(sb, (2, r0), (PW-3, r1), (0, 220, 255), 1, cv2.LINE_AA)
+        for sgn in (-1, 1):
+            xe = int(round(PW/2+(cc[fi]+sgn*ww[fi]/2)*k)); cv2.line(sb, (xe, r0), (xe, r1), edge_col, 1, cv2.LINE_AA)
+        label(sb, i)
+        kb = kbgr.copy(); yy = int(ky(i)); cv2.line(kb, (0, yy), (KW-1, yy), (0, 0, 255), 1)
+        wb = wimg.copy(); xc = int(x_px(cyc[i])); cv2.line(wb, (xc, y0p), (xc, y1p), (0, 0, 255), 1)
+        frames.append(np.hstack([sb, kb, wb]))
+        rw2 = rw.copy(); label(rw2, i); frames_cmp.append(np.hstack([rw2, sb]))
+    def save(fr_list, stem):
+        sc_ = 1.0
+        for _ in range(4):
+            W0, H0 = fr_list[0].shape[1], fr_list[0].shape[0]; W1, H1 = int(W0*sc_)//2*2, int(H0*sc_)//2*2
+            ims = [Image.fromarray(cv2.cvtColor(cv2.resize(f_, (W1, H1), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)) for f_ in fr_list]
+            pal = ims[len(ims)//2].quantize(colors=64, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+            q = [im.quantize(palette=pal, dither=Image.Dither.NONE) for im in ims]; gp = os.path.join(gdir, stem+".gif")
+            q[0].save(gp, save_all=True, append_images=q[1:], duration=d*10, loop=0, optimize=False, disposal=1)
+            if os.path.getsize(gp) < 11.5e6: break
+            sc_ *= 0.8
+        w = imageio_ffmpeg.write_frames(os.path.join(gdir, stem+".mp4"), (W0//2*2, H0//2*2), fps=ofps, codec="libx264", pix_fmt_in="bgr24", quality=6, macro_block_size=2); w.send(None)
+        for f_ in fr_list: w.send(np.ascontiguousarray(f_[:H0//2*2, :W0//2*2]))
+        w.close()
+    save(frames, f"brain_video_waveform_{clip}_{row['name']}")
+    if typ == "artery": save(frames_cmp, f"brain_video_waveform_{clip}_{row['name']}_raw_vs_stabilised")
+    print(f"  gif {row['name']}: cycles at t={(s0+i0)/fs:.1f}-{(s0+i1)/fs:.1f}s nan {nf:.2f} speed {speed:.2f}x", flush=True)
+
+
 # ----------------------------------------------------------------------------- driver
-def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, name=None, field=None):
+def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, name=None, field=None, gifs_only=False):
     t_start = time.time(); name = name or re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(video))[0]).strip("_")
     cdir = os.path.join(out, "clips", name); os.makedirs(cdir, exist_ok=True); workdir = os.path.join(out, "work")
     info = probe(video); fs = info["fps"]; print(name, info, flush=True)
@@ -539,7 +627,10 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
     else:
         vs, R = auto_vessels(gmean, rgb)
     good_win = good[s0:s1]; phase = pul["phase"]; fsx = fs
-    rows = []; series = {}
+    rows = []; series = {}; meas = {}
+    if gifs_only:
+        R0 = json.load(open(os.path.join(cdir, "results.json"))); keep_names = {r["name"] for r in pick_gif_vessels(R0["vessels"])}
+        vs = [v for v in vs if v["name"] in keep_names]
     for v in vs:
         try:
             m = measure_vessel(G, win, v, fs, meta)
@@ -583,9 +674,15 @@ def run_clip(video, out, roi, scale, vessels_json, win_s, max_sec, keep_work, na
         row = dict(name=v["name"], p0=v["p0"], p1=v["p1"], type_guess=typ, type_confidence=conf, colour=cl, length_native_px=float(np.hypot(*(np.array(v["p1"])-np.array(v["p0"])))/sc),
                    n_profiles=m["npr"], sigma_blur_work=m["sigma_fixed"], ok_fraction=m["ok_frac"], glare_fraction=m["sat_frac"], resid_rms=m["resid_rms"],
                    cross_checks=chk, nuisance=nuis, verdict="detected" if detected else "upper bound only", upper_bound_pct=float(upper), **{k: res[k] for k in res if k != "mean_pct_series"})
+        meas[v["name"]] = dict(m=m, pct=res["mean_pct_series"])
         rows.append(row); series[v["name"]] = dict(t=(np.arange(s1-s0)/fs).tolist(), w_native=(wall/sc).tolist(), pct=res["mean_pct_series"].tolist(),
                                                   wA=(wA/sc).tolist(), wB=(wB/sc).tolist())
         print(f"  {v['name']} {typ:12s} d={mean_w/sc:6.1f}px  pp={res['pp_pct']:.2f}% CI[{res['pp_ci'][0]:.2f},{res['pp_ci'][1]:.2f}] null95={res['null_p95']:.2f}  r_AB={res['split_wave_corr']:.2f}  {row['verdict']}", flush=True)
+    gdir = cdir
+    for r in pick_gif_vessels(rows):
+        try: make_gifs(G, win, fs, sc, r, meas[r["name"]], phase, gdir, name)
+        except Exception as e: print("  gif failed", r["name"], repr(e))
+    if gifs_only: return None
     # characterisation summary
     shh = shs - ndimage.uniform_filter1d(shs, int(fs*2), axis=0)
     charac = dict(shift_hp_rms_work_px=float(np.sqrt(np.nanmean(shh**2))), shift_hp_rms_native_px=float(np.sqrt(np.nanmean(shh**2))/sc),
@@ -806,7 +903,7 @@ def main():
     ap.add_argument("--vessels", default=None, help="JSON list of {name,p0:[x,y],p1:[x,y]} in work-pixel coords (from a previous run's vessels.json)")
     ap.add_argument("--win", type=float, default=60.0, help="analysis window length (s)"); ap.add_argument("--max-sec", type=float, default=None)
     ap.add_argument("--field", default=None, help="central surgical-field box x0,y0,x1,y1 as frame fractions (vessels are only taken inside it)"); ap.add_argument("--review-only", action="store_true"); ap.add_argument("--t", type=float, default=None)
-    ap.add_argument("--keep-work", action="store_true"); ap.add_argument("--name", default=None); ap.add_argument("--combine", default=None); ap.add_argument("--replot", default=None, help="out dir: redraw per-clip figures from results.json")
+    ap.add_argument("--gifs-only", action="store_true"); ap.add_argument("--keep-work", action="store_true"); ap.add_argument("--name", default=None); ap.add_argument("--combine", default=None); ap.add_argument("--replot", default=None, help="out dir: redraw per-clip figures from results.json")
     a = ap.parse_args()
     if a.combine: return combine(a.combine)
     if a.replot:
@@ -815,7 +912,7 @@ def main():
     roi = tuple(float(x) for x in a.roi.split(",")); field = tuple(float(x) for x in a.field.split(",")) if a.field else (roi[0]+0.12*(roi[2]-roi[0]), roi[1]+0.12*(roi[3]-roi[1]), roi[2]-0.12*(roi[2]-roi[0]), roi[3]-0.12*(roi[3]-roi[1]))
     name = a.name or re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(a.video))[0]).strip("_")
     if a.review_only: return review(a.video, a.out, roi, a.scale, field, a.vessels, name, a.t)
-    run_clip(a.video, a.out, roi, a.scale, a.vessels, a.win, a.max_sec, a.keep_work, a.name, field)
+    run_clip(a.video, a.out, roi, a.scale, a.vessels, a.win, a.max_sec, a.keep_work, a.name, field, a.gifs_only)
 
 if __name__ == "__main__":
     main()
