@@ -47,15 +47,21 @@ def winseries(side,y0,sig):
     if (not ok_rows[rows].all()) or np.isnan(arr).any(): return None
     x=np.nanmean(arr,1); return 100*(x/x.mean()-1)
 cands={s:[y0 for y0 in range(60,H-100,20) if winseries(s,y0,"w") is not None and winseries(s,y0,"i") is not None] for s in "LR"}
+def clean(s_,y0):
+    x=detr(winseries(s_,y0,"w")); d=np.diff(x)
+    return np.var(x)/(np.var(d)/2+1e-12)<6.0     # a rhythmic or white-noise trace gives <~3; a sustained shift (dye front, bubble passing) gives >>6
+cands={s_:[y0 for y0 in cands[s_] if clean(s_,y0)] for s_ in "LR"}
+print("candidate windows after quality filter:",{s_:len(cands[s_]) for s_ in "LR"})
 best={}; floor={}; r2null={}; r2best={}
 GRID=np.arange(0.08,0.46,0.01) if FREE else np.array([FC])
 SER={s_:{y0:detr(winseries(s_,y0,"w")) for y0 in cands[s_]} for s_ in "LR"}
 def r2_of(x,fc):
     global Xd; Xd=design(fc); return fitx(x)[1]
+SPACING=100
 def top3(rs):
     out=[]
     for r2,y0 in sorted(rs,reverse=True):
-        if all(abs(y0-y1)>=40 for _,y1 in out): out.append((r2,y0))
+        if all(abs(y0-y1)>=SPACING for _,y1 in out): out.append((r2,y0))
         if len(out)==3: break
     return out
 def search(ser):
@@ -70,6 +76,11 @@ joint_null=float(np.percentile(nul,95)); joint=sc; Xd=design(FC)
 ROIS=[]   # (label, side, y0, r2)
 for s_ in "LR":
     for k,(r2,y0) in enumerate(sorted(pick[s_],key=lambda z:z[1])): ROIS.append(("%s%d"%(s_,k+1),s_,y0,r2))
+DROPPED=[r for r in ROIS if r[3]<=joint_null]; ROIS=[r for r in ROIS if r[3]>joint_null]
+for i_,s_ in enumerate("LR"):
+    ids=[r for r in ROIS if r[1]==s_]; ROIS=[r for r in ROIS if r[1]!=s_]+[("%s%d"%(s_,k+1),s_,r[2],r[3]) for k,r in enumerate(sorted(ids,key=lambda z:z[2]))]
+ROIS=sorted(ROIS,key=lambda r:(r[1],r[2]))
+print("dropped (own R2 <= null95 %.2f):"%joint_null,[(r[0],r[2],round(r[3],2)) for r in DROPPED])
 def boot(x,nb=2000):
     pp,r2,fl,res,beta=fitx(x); bs=[]
     for _ in range(nb):
@@ -88,14 +99,14 @@ ax=fig.add_subplot(gs[0]); ax.imshow(cv2.cvtColor(fr[0],cv2.COLOR_BGR2RGB)); ax.
 for lab,s_,y0,r2 in ROIS:
     xa,xb=XB[s_]; rows=np.arange(y0,y0+40); ax.add_patch(Rectangle((xa[rows].min(),y0),xb[rows].max()-xa[rows].min(),40,fill=False,ec=colr[lab],lw=1.6))
     ax.text(xa[rows].min()-16 if s_=="L" else xb[rows].max()+16,y0+20,lab,color=colr[lab],fontsize=9,fontweight="bold",ha="right" if s_=="L" else "left",va="center")
-sg=gs[1].subgridspec(6,1,hspace=0.28); axw=[]
+sg=gs[1].subgridspec(len(ROIS),1,hspace=0.28); axw=[]
 for n,(lab,s_,y0,r2) in enumerate(ROIS):
     a_=fig.add_subplot(sg[n],sharex=axw[0] if axw else None); axw.append(a_); x,fl=wave[(lab,"w")]
     a_.plot(tt/FPS,x,"o",color=colr[lab],ms=3); a_.plot(np.linspace(0,T-1,400)/FPS,np.interp(np.linspace(0,T-1,400),tt,fl),"-",color=colr[lab],lw=1)
     a_.set_ylabel(lab+"\nwidth (%)",rotation=0,labelpad=22,va="center",color=colr[lab],fontsize=8); a_.tick_params(labelsize=7); a_.yaxis.set_major_locator(plt.MaxNLocator(3)); a_.spines[["top","right"]].set_visible(False); a_.set_xlim(-0.1,(T-0.5)/FPS)
-    if n<5: a_.tick_params(labelbottom=False,bottom=False)
+    if n<len(ROIS)-1: a_.tick_params(labelbottom=False,bottom=False)
 axw[-1].set_xlabel("time (s)"); 
-axs=fig.add_subplot(gs[2]); xpos={lab:(i+1 if lab[0]=="L" else i+2) for i,(lab,_,_,_) in enumerate(ROIS)}
+axs=fig.add_subplot(gs[2]); xpos={lab:int(lab[1])+(0 if lab[0]=="L" else 4) for lab,_,_,_ in ROIS}
 for lab,s_,y0,r2 in ROIS:
     for sig,mk,dx in (("w","o",-0.14),("i","s",0.14)):
         pp,ci,_=out[(lab,sig)]; axs.errorbar(xpos[lab]+dx,pp,yerr=[[pp-ci[0]],[ci[1]-pp]],fmt=mk,color=colr[lab],mfc=(colr[lab] if sig=="w" else "none"),capsize=3,ms=5,lw=1.2)
@@ -104,7 +115,7 @@ axs.set_xticks([xpos[l] for l,_,_,_ in ROIS]); axs.set_xticklabels([l for l,_,_,
 axs.plot([],[],"o",color="k",label="width"); axs.plot([],[],"s",mfc="none",color="k",label="intensity"); axs.plot([],[],"--",color="0.4",label="noise floor (95th pct, shuffled frames)"); axs.legend(frameon=False,fontsize=7,loc="upper right")
 for a_,l in zip((ax,axw[0],axs),"abc"): a_.text(-0.02 if a_ is not ax else 0.0,1.05 if a_ is axw[0] else 1.03,l,transform=a_.transAxes,fontsize=13,fontweight="bold")
 fig.suptitle(name,fontsize=9,x=0.01,ha="left",y=0.995); fig.tight_layout()
-fig.savefig(S+"br35_scan/final3_%s.png"%tag,dpi=300); fig.savefig(S+"br35_scan/final3_%s.pdf"%tag)
+fig.savefig(S+"br35_scan/final4_%s.png"%tag,dpi=300); fig.savefig(S+"br35_scan/final4_%s.pdf"%tag)
 print(name,"| frequency %.4f cyc/frame = %.3f Hz | joint R2 (mean of 3 best per lumen) %.2f vs null95 %.2f incl. frequency search -> %s"%(FC,FC*FPS,joint,joint_null,"SIGNIFICANT" if joint>joint_null else "not significant"))
 for lab,s_,y0,r2 in ROIS:
     print("  %s rows %d-%d: width p-p %.2f%% [%.2f,%.2f], intensity p-p %.2f%% [%.2f,%.2f], floor %.2f%%, R2 %.2f"%(lab,y0,y0+40,out[(lab,"w")][0],*out[(lab,"w")][1],out[(lab,"i")][0],*out[(lab,"i")][1],floor[lab],r2))
@@ -122,13 +133,13 @@ for t in range(T):
         rows=np.arange(y0,y0+40); xa,xb=XB[s_]; a1.add_patch(Rectangle((xa[rows].min(),y0),xb[rows].max()-xa[rows].min(),40,fill=False,ec=colr[lab],lw=1.3))
         for E in Ed[s_]: a1.plot(sm_edge(E,y0,t),np.arange(y0,y0+40),color="w",lw=0.7)
     a1.axis("off"); a1.text(0,1.02,"a",transform=a1.transAxes,fontsize=13,fontweight="bold")
-    sg3=gs2[1].subgridspec(6,1,hspace=0.28); a3=[]
+    sg3=gs2[1].subgridspec(len(ROIS),1,hspace=0.28); a3=[]
     for n,(lab,s_,y0,r2) in enumerate(ROIS):
         q=fg.add_subplot(sg3[n],sharex=a3[0] if a3 else None); a3.append(q); x,fl=wave[(lab,"w")]
         q.plot(tt/FPS,x,"-o",color=colr[lab],ms=2.5,lw=0.8); q.plot(t/FPS,x[t],"o",color=colr[lab],ms=8,mfc="none",mew=1.5); q.axvline(t/FPS,color="k",lw=0.9)
         q.set_xlim(-0.1,(T-0.5)/FPS); q.set_ylabel(lab+"\nwidth (%)",rotation=0,labelpad=22,va="center",color=colr[lab],fontsize=8); q.tick_params(labelsize=7); q.yaxis.set_major_locator(plt.MaxNLocator(3)); q.spines[["top","right"]].set_visible(False)
-        if n<5: q.tick_params(labelbottom=False,bottom=False)
+        if n<len(ROIS)-1: q.tick_params(labelbottom=False,bottom=False)
     a3[-1].set_xlabel("time (s)"); a3[0].text(-0.02,1.25,"b",transform=a3[0].transAxes,fontsize=13,fontweight="bold")
     fg.text(0.01,0.985,name+", played at 0.5x",fontsize=9,va="top"); fg.subplots_adjust(bottom=0.1,top=0.92,left=0.02,right=0.96)
     cv=FigureCanvasAgg(fg); cv.draw(); frames.append(Image.fromarray(np.asarray(cv.buffer_rgba())[...,:3])); plt.close(fg)
-gp=S+"br35_scan/final3_%s.gif"%tag; frames[0].save(gp,save_all=True,append_images=frames[1:],duration=400,loop=0,optimize=True); print("gif MB %.1f"%(os.path.getsize(gp)/1e6)); frames[8].save(S+"br35_scan/final3_%s_check.png"%tag)
+gp=S+"br35_scan/final4_%s.gif"%tag; frames[0].save(gp,save_all=True,append_images=frames[1:],duration=400,loop=0,optimize=True); print("gif MB %.1f"%(os.path.getsize(gp)/1e6)); frames[8].save(S+"br35_scan/final4_%s_check.png"%tag)
