@@ -79,11 +79,18 @@ def rescore(R, ambiguous=None):
         v["fail_reasons"] = rs; v["confident"] = rs == []; v["pulsatile"] = rs == []
     sel = []; sc = R["work_scale"]
     for r in R["vessels"]: r["skipped_overlap"] = False
+    import itertools
     for t in ("artery", "vein"):
-        for r in sorted([r for r in R["vessels"] if r["confident"] and r["type_guess"] == t], key=lambda r: -r["quality"]):
-            if len([x for x in sel if x["type_guess"] == t]) >= 3: break
-            if any(boxes_touch(r, x, sc) for x in sel): r["skipped_overlap"] = True; continue
-            sel.append(r)
+        pool = sorted([r for r in R["vessels"] if r["confident"] and r["type_guess"] == t and not any(boxes_touch(r, x, sc) for x in sel)], key=lambda r: -r["quality"])
+        best = ()
+        for k in (3, 2, 1):      # largest set (up to 3) of mutually non-touching vessels; ties -> highest summed image quality
+            sets = [c for c in itertools.combinations(pool, k) if not any(boxes_touch(x, y, sc) for x, y in itertools.combinations(c, 2))]
+            if sets: best = max(sets, key=lambda c: sum(r["quality"] for r in c)); break
+        for r in pool:
+            if r not in best: r["skipped_overlap"] = True
+        sel += list(best)
+    for r in R["vessels"]:
+        r["skipped_overlap"] = bool(r["confident"] and r not in sel)
     for r in R["vessels"]: r["shown_in_main_figure"] = r in sel
     R["n_confident"] = {t: sum(r["confident"] and r["type_guess"] == t for r in R["vessels"]) for t in ("artery", "vein")}; R["shown"] = [r["name"] for r in sel]
     return R
@@ -358,7 +365,7 @@ def combine(out, other=None):
          "4. Sanity exclusions only (each stated per vessel): artery/vein call ambiguous; too narrow (artery < 12, vein < 25 native px); edges too blurred to measure (focus score = 1 - blur sigma / (0.5 width) < 0.3); "
          "valid fit in < 50% of profiles; > 5% saturated profiles. V1 Vn6 (10% p-p) was excluded as too blurred: its raw trace shows spiky excursions that are not locked to the beat and its threshold-free width estimates disagree 10-fold.",
          "5. Among pulsatile vessels, ranking is by image quality only (mean of six 0-1 scores: centrality, edge focus, straightness of the fitted centre line, absence of glare, fit residual relative to edge contrast, fraction of valid frames), "
-         "never by effect size. The first 3 arteries and 3 veins in that order are plotted, skipping any vessel whose outline (0.75 x width + 3 work px, plus a 3 px gap) touches an already chosen one. Fewer are shown if fewer qualify.",
+         "never by effect size. Up to 3 arteries and 3 veins are plotted, with no two outlines (0.75 x width + 3 work px, plus a 3 px gap) touching: the largest set of up to 3 mutually non-touching vessels is chosen, ties broken by summed image quality. Fewer are shown if fewer qualify.",
          "6. Time-half replication (rule passes in both halves of the window), estimator agreement (gradient-peak and half-max p-p within 2x of the primary) and width stability are reported as columns but are NOT selection criteria. "
          "Several chosen vessels have a weak amplitude (p-p only slightly above the null) or fail one of these informational checks; see the tables.",
          "7. Segments on wide magenta bands whose artery/vein type could not be called (listed under 'Ambiguous') are held out until the clinician calls them (clinician_check_*.png); they are not plotted.",
