@@ -32,9 +32,9 @@ def colour_supports(cl, typ):
     return bool((bor > 1.0 or rel >= 1.10) if typ == "vein" else (bor < 0.85 or rel <= 0.90)), float(rel)
 
 
-def box_rect(v, sc, margin=4.0):
-    """measured/drawn box in work px as a cv2 rotated rect: centre, (length, 2*half-width), angle; half-width as drawn (1.5 w + 4) plus a separation margin."""
-    p0, p1 = np.array(v["p0"]), np.array(v["p1"]); L = np.hypot(*(p1-p0)); H = 1.5*v["mean_w_native_px"]*sc+4+margin
+def box_rect(v, sc, margin=3.0):
+    """measured/drawn box in work px as a cv2 rotated rect: centre, (length, 2*half-width), angle; half-width as drawn (0.75 w + 3 work px) plus a separation margin."""
+    p0, p1 = np.array(v["p0"]), np.array(v["p1"]); L = np.hypot(*(p1-p0)); H = 0.75*v["mean_w_native_px"]*sc+3+margin
     return (tuple(((p0+p1)/2).tolist()), (float(L), float(2*H)), float(np.degrees(np.arctan2(*(p1-p0)[::-1]))))
 
 
@@ -63,6 +63,7 @@ def rescore(R, ambiguous=None):
         if v["quality_components"]["focus"] < 0.3: rs.append("edges too blurred (focus %.2f < 0.3)" % v["quality_components"]["focus"])
         v["fail_reasons"] = rs; v["confident"] = rs == []
     sel = []; sc = R["work_scale"]
+    for r in R["vessels"]: r["skipped_overlap"] = False
     for t in ("artery", "vein"):
         for r in sorted([r for r in R["vessels"] if r["confident"] and r["type_guess"] == t], key=lambda r: -r["quality"]):
             if len([x for x in sel if x["type_guess"] == t]) >= 3: break
@@ -253,7 +254,7 @@ def figure(cdir, R):
     ax = fig.add_subplot(gs[0]); ax.imshow(img, extent=[bx0, bx0+bw, by0+bh, by0]); ax.set_xlim(bx0, bx0+bw); ax.set_ylim(by0+bh, by0); ax.axis("off")
     for i, (v, c) in enumerate(zip(vs, cols)):
         p0 = np.array(v["p0"])/sc+[cx, cy]; p1 = np.array(v["p1"])/sc+[cx, cy]; t = (p1-p0)/np.hypot(*(p1-p0)); nn = np.array([-t[1], t[0]])
-        Hn = 1.5*v["mean_w_native_px"]+4/sc; poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn])
+        Hn = 0.75*v["mean_w_native_px"]+3/sc; poly = np.array([p0+nn*Hn, p1+nn*Hn, p1-nn*Hn, p0-nn*Hn, p0+nn*Hn])
         ax.plot(poly[:, 0], poly[:, 1], "-", color=c, lw=0.7); ax.text(*(p0+nn*(Hn+8)), str(i+1), color=c, fontsize=7, weight="bold", ha="center", va="center", bbox=dict(fc="w", ec="none", pad=0.6, alpha=0.7))
     fig.text(0.02, 0.965, "a", fontsize=10, weight="bold", va="center")
     wave_stack(fig, gs[1], vs, cols, list(range(len(vs)))); fig.text(0.40, 0.965, "b", fontsize=10, weight="bold", va="center")
