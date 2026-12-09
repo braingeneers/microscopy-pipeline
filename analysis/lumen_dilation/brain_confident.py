@@ -47,7 +47,7 @@ def estimator_gate(v):
     return ("estimator gate: " + "; ".join(why)) if why else None
 
 
-def box_rect(v, sc, margin=3.0):
+def box_rect(v, sc, margin=8.0):
     """measured/drawn box in work px as a cv2 rotated rect: centre, (length, 2*half-width), angle; half-width as drawn (0.75 w + 3 work px) plus a separation margin."""
     p0, p1 = np.array(v["p0"]), np.array(v["p1"]); L = np.hypot(*(p1-p0)); H = 0.75*v["mean_w_native_px"]*sc+3+margin
     return (tuple(((p0+p1)/2).tolist()), (float(L), float(2*H)), float(np.degrees(np.arctan2(*(p1-p0)[::-1]))))
@@ -384,7 +384,7 @@ def combine(out, other=None):
          "4. Sanity exclusions only (each stated per vessel): artery/vein call ambiguous; too narrow (artery < 12, vein < 25 native px); edges too blurred to measure (focus score = 1 - blur sigma / (0.5 width) < 0.3); "
          "valid fit in < 50% of profiles; > 5% saturated profiles. V1 Vn6 (10% p-p) was excluded as too blurred: its raw trace shows spiky excursions that are not locked to the beat and its threshold-free width estimates disagree 10-fold.",
          "5. Among pulsatile vessels, ranking is by image quality only (mean of six 0-1 scores: centrality, edge focus, straightness of the fitted centre line, absence of glare, fit residual relative to edge contrast, fraction of valid frames), "
-         "never by effect size. Up to 3 arteries and 3 veins are plotted, with no two outlines (0.75 x width + 3 work px, plus a 3 px gap) touching: the largest set of up to 3 mutually non-touching vessels is chosen, ties broken by summed image quality. Fewer are shown if fewer qualify.",
+         "never by effect size. Up to 3 arteries and 3 veins are plotted, with no two outlines (0.75 x width + 3 work px, plus an 8 px gap) touching: the largest set of up to 3 mutually non-touching vessels is chosen, ties broken by summed image quality. Fewer are shown if fewer qualify.",
          "6. Time-half replication (rule passes in both halves of the window), estimator agreement (gradient-peak and half-max p-p within 2x of the primary) and width stability are reported as columns but are NOT selection criteria. "
          "Several chosen vessels have a weak amplitude (p-p only slightly above the null) or fail one of these informational checks; see the tables.",
          "7. Segments on wide magenta bands whose artery/vein type could not be called (listed under 'Ambiguous') are held out until the clinician calls them (clinician_check_*.png); they are not plotted.",
