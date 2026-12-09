@@ -32,6 +32,16 @@ def colour_supports(cl, typ):
     return bool((bor > 1.0 or rel >= 1.10) if typ == "vein" else (bor < 0.85 or rel <= 0.90)), float(rel)
 
 
+def box_rect(v, sc, margin=4.0):
+    """measured/drawn box in work px as a cv2 rotated rect: centre, (length, 2*half-width), angle; half-width as drawn (1.5 w + 4) plus a separation margin."""
+    p0, p1 = np.array(v["p0"]), np.array(v["p1"]); L = np.hypot(*(p1-p0)); H = 1.5*v["mean_w_native_px"]*sc+4+margin
+    return (tuple(((p0+p1)/2).tolist()), (float(L), float(2*H)), float(np.degrees(np.arctan2(*(p1-p0)[::-1]))))
+
+
+def boxes_touch(a, b, sc):
+    return cv2.rotatedRectangleIntersection(box_rect(a, sc), box_rect(b, sc))[0] != cv2.INTERSECT_NONE
+
+
 def rescore(R, ambiguous=None):
     """(re)apply the confidence rule and selection from stored per-vessel statistics (no re-measurement).
     The artery/vein call is the visual call made on the review image BEFORE measurement. Numeric colour (centre vs. adjacent tissue) does not separate the
@@ -50,9 +60,14 @@ def rescore(R, ambiguous=None):
         if v["mean_w_native_px"] < DET_MIN_WIDTH[typ]: rs.append("too narrow (%.0f px < %.0f)" % (v["mean_w_native_px"], DET_MIN_WIDTH[typ]))
         if v["ok_fraction"] < 0.5: rs.append("fit valid in only %.0f%% of profiles" % (100*v["ok_fraction"]))
         if v["glare_fraction"] > 0.05: rs.append("glare")
+        if v["quality_components"]["focus"] < 0.3: rs.append("edges too blurred (focus %.2f < 0.3)" % v["quality_components"]["focus"])
         v["fail_reasons"] = rs; v["confident"] = rs == []
-    sel = []
-    for t in ("artery", "vein"): sel += sorted([r for r in R["vessels"] if r["confident"] and r["type_guess"] == t], key=lambda r: -r["quality"])[:3]
+    sel = []; sc = R["work_scale"]
+    for t in ("artery", "vein"):
+        for r in sorted([r for r in R["vessels"] if r["confident"] and r["type_guess"] == t], key=lambda r: -r["quality"]):
+            if len([x for x in sel if x["type_guess"] == t]) >= 3: break
+            if any(boxes_touch(r, x, sc) for x in sel): r["skipped_overlap"] = True; continue
+            sel.append(r)
     for r in R["vessels"]: r["shown_in_main_figure"] = r in sel
     R["n_confident"] = {t: sum(r["confident"] and r["type_guess"] == t for r in R["vessels"]) for t in ("artery", "vein")}; R["shown"] = [r["name"] for r in sel]
     return R
