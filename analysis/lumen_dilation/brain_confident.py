@@ -315,6 +315,25 @@ def load_clips(d):
     return R
 
 
+def figure_summary(out, R):
+    """cross-clip summary: p-p with 95% CI of the plotted vessels per clip (a) and against mean diameter (b). No noise floor, no motion overlay."""
+    B._style(); fig = plt.figure(figsize=(7.2, 3.4)); gs = fig.add_gridspec(1, 2, width_ratios=[1.5, 1], wspace=0.28, left=0.07, right=0.99, top=0.93, bottom=0.27)
+    a = fig.add_subplot(gs[0]); b = fig.add_subplot(gs[1]); xt, xl = [], []
+    for k, r in enumerate(R):
+        vs = sorted([v for v in r["vessels"] if v.get("shown_in_main_figure")], key=lambda v: (v["type_guess"] != "artery", -v["quality"])); cols = vessel_colours(vs)
+        for j, (v, c) in enumerate(zip(vs, cols)):
+            x = k+(j-(len(vs)-1)/2)*0.1; m = "o" if v["type_guess"] == "vein" else "s"; e = [[v["pp_pct"]-v["pp_ci"][0]], [v["pp_ci"][1]-v["pp_pct"]]]
+            a.errorbar(x, v["pp_pct"], yerr=e, fmt=m, ms=3.6, color=c, elinewidth=0.7, capsize=0)
+            b.errorbar(v["mean_w_native_px"], v["pp_pct"], yerr=e, fmt=m, ms=3.2, color=c, elinewidth=0.6)
+        xt.append(k); xl.append(r["clip"])
+    a.set_xticks(xt); a.set_xticklabels(xl, rotation=35, ha="right"); a.set_ylabel("Peak-to-peak dilation (% of diameter)"); a.set_ylim(bottom=0)
+    a.plot([], [], "o", color=B.VEIN_C[1], ls="", ms=3.6, label="Vein"); a.plot([], [], "s", color=B.ART_C[1], ls="", ms=3.6, label="Artery"); a.legend(fontsize=5.5, frameon=False, loc="upper right")
+    b.set_xscale("log"); b.set_xticks([12, 20, 30, 50, 80]); b.set_xticklabels(["12", "20", "30", "50", "80"]); b.minorticks_off(); b.set_xlabel("Mean diameter (native pixels)"); b.set_ylabel("Peak-to-peak dilation (% of diameter)"); b.set_ylim(bottom=0)
+    fig.text(0.005, 0.96, "a", fontsize=10, weight="bold"); fig.text(0.60, 0.96, "b", fontsize=10, weight="bold")
+    for ext, kw in (("pdf", {}), ("png", {"dpi": 300})): fig.savefig(os.path.join(out, f"brain_dilation_summary.{ext}"), **kw)
+    plt.close(fig)
+
+
 def table_section(r, title):
     L = ["", f"### {title}: {r['clip']}", "", f"Window {r['window_s'][0]:.1f}-{r['window_s'][1]:.1f} s (time halves split at {r['half_split_s']:.1f} s), HR {r['pulse']['bpm']:.1f} bpm. "
          f"Candidates tried {r['n_candidates']}, measured {r['n_measured']}; pulsatile (selectable): {r['n_confident']['artery']} arteries, {r['n_confident']['vein']} veins. Plotted: {', '.join(r['shown']) or 'none'}.", "",
@@ -350,7 +369,7 @@ def combine(out, other=None):
     for r in Rs:
         for v in r["vessels"]: v["verdict"] = "detected"
     B._style()
-    if any(r["vessels"] for r in Rs): figure_combined(out, [r for r in Rs if r["vessels"]], None)
+    if any(r["vessels"] for r in Rs): figure_summary(out, [r for r in Rs if r["vessels"]])
     L = ["# Brain vessel cardiac dilation", "",
          "Raw peak-to-peak change of the fitted vessel width (% of mean width) over the cardiac cycle. No motion regression of any kind is applied.", "",
          "## IMPORTANT: how the vessels were chosen (selection effect)", "",
