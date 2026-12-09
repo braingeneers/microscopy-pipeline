@@ -35,7 +35,7 @@ def colour_supports(cl, typ):
 def estimator_gate(v):
     """uniform estimator-agreement gate (fixed before looking at which vessels it removes): the threshold-free gradient-peak p-p and the half-max p-p must each
     be within a factor of 2 of the primary (top-hat fit) p-p, and the primary mean width must agree between the two time halves within 25%.
-    Returns a failure reason or None. Results without stored half widths fail the gate (cannot be verified)."""
+    Returns a failure reason or None. The width check is skipped when per-half widths were not stored (information only)."""
     cc = v["cross_checks"]; pp = v["pp_pct"]; why = []
     for k, lab in (("gradient_peak", "gradient-peak"), ("half_max", "half-max")):
         r = cc[k]["pp_pct"]/max(pp, 1e-9); v[f"ratio_{k}"] = float(r)
@@ -44,7 +44,6 @@ def estimator_gate(v):
     if "mean_w_native_px" in h[0]:
         w1, w2 = h[0]["mean_w_native_px"], h[1]["mean_w_native_px"]; d = abs(w1-w2)/(0.5*(w1+w2)); v["half_width_change"] = float(d)
         if d > 0.25: why.append(f"width differs between halves ({w1:.0f} vs {w2:.0f} px, {100*d:.0f}%)")
-    else: why.append("half widths not stored")
     return ("estimator gate: " + "; ".join(why)) if why else None
 
 
@@ -59,27 +58,25 @@ def boxes_touch(a, b, sc):
 
 
 def rescore(R, ambiguous=None):
-    """(re)apply the confidence rule and selection from stored per-vessel statistics (no re-measurement).
-    The artery/vein call is the visual call made on the review image BEFORE measurement. Numeric colour (centre vs. adjacent tissue) does not separate the
-    types reliably (dark blue veins are darker, not bluer, than pale tissue), so it is only reported. Segments whose type could not be called
-    with confidence (wide magenta bands that are neither clearly red nor clearly blue-purple) are listed in `ambiguous` and are never eligible."""
+    """apply the selection rule from stored per-vessel statistics (no re-measurement).
+    PULSATILE (selectable) = the ORIGINAL raw rule on the full analysis window (raw p-p > null 95th pct, CI lower end > null median, split-profile waveform correlation > 0.5),
+    not ambiguous, wide enough (artery >= 12, vein >= 25 native px), edges not too blurred (focus score >= 0.3), valid fit >= 50% of profiles, < 5% glare.
+    The time-half replication, estimator agreement and width stability are NOT selection criteria; they are stored as informational columns.
+    The artery/vein call is the visual call made on the review image; segments on wide magenta bands whose type could not be called are listed in `ambiguous` and never eligible."""
     if ambiguous is not None: R["ambiguous"] = sorted(ambiguous)
     amb = set(R.get("ambiguous", []))
     for v in R["vessels"]:
         typ = v["type_guess"]; v["ambiguous"] = v["name"] in amb; v["type_confidence"] = "low" if v["ambiguous"] else "visual"
         h = v["halves"]; hc = v["half_waveform_corr"]; rs = []
-        if not v["raw_detected_full"]: rs.append("full window fails raw rule")
-        for k in (0, 1):
-            if not h[k]["detected"]: rs.append(f"half {k+1} fails raw rule")
-        if not (np.isfinite(hc) and hc > 0.5): rs.append("half waveforms disagree (r=%.2f)" % hc)
+        if not v["raw_detected_full"]: rs.append("no clear cardiac pulse (raw rule fails)")
         if v["ambiguous"]: rs.append("artery/vein call ambiguous (magenta band / unclear colour)")
         if v["mean_w_native_px"] < DET_MIN_WIDTH[typ]: rs.append("too narrow (%.0f px < %.0f)" % (v["mean_w_native_px"], DET_MIN_WIDTH[typ]))
         if v["ok_fraction"] < 0.5: rs.append("fit valid in only %.0f%% of profiles" % (100*v["ok_fraction"]))
         if v["glare_fraction"] > 0.05: rs.append("glare")
-        g = estimator_gate(v)
-        if g is not None: rs.append(g)
-        if v["quality_components"]["focus"] < 0.3: rs.append("edges too blurred (focus %.2f < 0.3)" % v["quality_components"]["focus"])
-        v["fail_reasons"] = rs; v["confident"] = rs == []
+        if v["quality_components"]["focus"] < 0.3: rs.append("edges too blurred to measure (focus %.2f < 0.3)" % v["quality_components"]["focus"])
+        v["info_halves_both_pass"] = bool(h[0]["detected"] and h[1]["detected"] and np.isfinite(hc) and hc > 0.5)
+        g = estimator_gate(v); v["info_estimator_gate"] = g if g else "agree"
+        v["fail_reasons"] = rs; v["confident"] = rs == []; v["pulsatile"] = rs == []
     sel = []; sc = R["work_scale"]
     for r in R["vessels"]: r["skipped_overlap"] = False
     for t in ("artery", "vein"):
@@ -135,6 +132,7 @@ def main_clip(a):
     G, meta = decode_work(a.video, info, roi, scale, workdir, a.max_sec); sc = meta["scale"]; T = len(G)
     print(f"{name}: work {G.shape} scale {sc:.3f}", flush=True)
     ch = characterise(G, fs); good, dev, shs = frame_quality(ch, fs)
+    if a.all_frames: good = np.ones_like(good)
     if a.gifs_only: a.win_start = json.load(open(os.path.join(cdir, "results.json")))["window_s"][0]
     if a.win_start is not None:
         s0 = int(a.win_start*fs); s1 = min(T, s0+int(a.win*fs)); win = (s0, s1)
@@ -311,17 +309,29 @@ def load_clips(d):
 
 
 def table_section(r, title):
-    L = ["", f"### {title}: {r['clip']}", "", f"Window {r['window_s'][0]:.1f}-{r['window_s'][1]:.1f} s (halves split at {r['half_split_s']:.1f} s), HR {r['pulse']['bpm']:.1f} bpm. "
-         f"Candidates {r['n_candidates']}, measured {r['n_measured']}; confident: {r['n_confident']['artery']} arteries, {r['n_confident']['vein']} veins. Plotted: {', '.join(r['shown']) or 'none'}.", "",
-         "p-p in % of mean diameter; CI = 95% bootstrap over beats; null95 = 95th percentile of the time-shifted null. Half columns: p-p (null95), * = rule passed in that half. "
-         "est = gradient-peak / half-max p-p as a ratio of the primary p-p; dW = change of primary mean width between halves.", "",
-         "| vessel | type | width (px) | p-p full [95% CI] | null95 | half 1 | half 2 | r(halves) | est grad / half-max | dW | quality | plotted | status |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    L = ["", f"### {title}: {r['clip']}", "", f"Window {r['window_s'][0]:.1f}-{r['window_s'][1]:.1f} s (time halves split at {r['half_split_s']:.1f} s), HR {r['pulse']['bpm']:.1f} bpm. "
+         f"Candidates tried {r['n_candidates']}, measured {r['n_measured']}; pulsatile (selectable): {r['n_confident']['artery']} arteries, {r['n_confident']['vein']} veins. Plotted: {', '.join(r['shown']) or 'none'}.", "",
+         "p-p in % of mean diameter; CI = 95% bootstrap over beats; null95 = 95th percentile of the time-shifted null. Informational columns (NOT selection criteria): "
+         "halves = raw rule passes in both time halves and the half waveforms correlate r > 0.5; est = gradient-peak / half-max p-p as a ratio of the primary p-p (agreement = both within 0.5-2); "
+         "half p-p (null95) with * = rule passed in that half.", "",
+         "| vessel | type | width (px) | p-p full [95% CI] | null95 | half 1 | half 2 | halves | est grad / half-max | quality | plotted | status |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for v in sorted(r["vessels"], key=lambda v: (v["type_guess"], -v["confident"], -v["quality"])):
-        h = v["halves"]; L.append(f"| {v['name']} | {v['type_guess']} | {v['mean_w_native_px']:.0f} | {v['pp_pct']:.2f} [{v['pp_ci'][0]:.2f}, {v['pp_ci'][1]:.2f}] | {v['null_p95']:.2f} | "
-                                 f"{h[0]['pp_pct']:.2f} ({h[0]['null_p95']:.2f}){'*' if h[0]['detected'] else ''} | {h[1]['pp_pct']:.2f} ({h[1]['null_p95']:.2f}){'*' if h[1]['detected'] else ''} | {v['half_waveform_corr']:.2f} | "
-                                 f"{v.get('ratio_gradient_peak', float('nan')):.1f} / {v.get('ratio_half_max', float('nan')):.1f} | {100*v.get('half_width_change', float('nan')):.0f}% | {v['quality']:.2f} | "
-                                 f"{'yes' if v.get('shown_in_main_figure') else ('skipped: overlaps a higher-quality vessel' if v.get('skipped_overlap') else '')} | {'CONFIDENT' if v['confident'] else '; '.join(v['fail_reasons'])} |")
+        h = v["halves"]; L.append(f"| {v['name']}{'+' if v.get('added_after_first_pass') else ''} | {v['type_guess']} | {v['mean_w_native_px']:.0f} | {v['pp_pct']:.2f} [{v['pp_ci'][0]:.2f}, {v['pp_ci'][1]:.2f}] | {v['null_p95']:.2f} | "
+                                 f"{h[0]['pp_pct']:.2f} ({h[0]['null_p95']:.2f}){'*' if h[0]['detected'] else ''} | {h[1]['pp_pct']:.2f} ({h[1]['null_p95']:.2f}){'*' if h[1]['detected'] else ''} | "
+                                 f"{'both pass' if v.get('info_halves_both_pass') else 'no'} | {v.get('ratio_gradient_peak', float('nan')):.1f} / {v.get('ratio_half_max', float('nan')):.1f} | {v['quality']:.2f} | "
+                                 f"{'yes' if v.get('shown_in_main_figure') else ('skipped: touches a higher-quality chosen vessel' if v.get('skipped_overlap') else '')} | {'PULSATILE' if v['confident'] else '; '.join(v['fail_reasons'])} |")
     if r.get("failed_fit"): L += ["", "Fit failed on most frames: " + ", ".join(v["name"] for v in r["failed_fit"])]
+    return L
+
+
+def rejection_summary(r):
+    vs = r["vessels"]; amb = [v["name"] for v in vs if v.get("ambiguous")]
+    nopulse = [v for v in vs if not v["raw_detected_full"] and not v.get("ambiguous")]
+    sanity = [v for v in vs if v["raw_detected_full"] and not v.get("ambiguous") and not v["confident"]]
+    ok = [v for v in vs if v["confident"]]
+    L = [f"- {r['clip']}: {len(vs)} candidates measured; {len(ok)} pulsatile and eligible ({sum(v['type_guess']=='artery' for v in ok)} arteries, {sum(v['type_guess']=='vein' for v in ok)} veins); "
+         f"{len(nopulse)} rejected for no clear cardiac pulse ({', '.join(v['name'] for v in nopulse) or 'none'}); {len(amb)} ambiguous type, held out for the clinician ({', '.join(amb) or 'none'}); "
+         f"{len(sanity)} pulsating but excluded by a sanity check ({'; '.join(v['name']+': '+', '.join(x for x in v['fail_reasons'] if 'raw rule' not in x) for v in sanity) or 'none'})"]
     return L
 
 
@@ -334,42 +344,60 @@ def combine(out, other=None):
         for v in r["vessels"]: v["verdict"] = "detected"
     B._style()
     if any(r["vessels"] for r in Rs): figure_combined(out, [r for r in Rs if r["vessels"]], None)
-    L = ["# Brain vessel cardiac dilation: confident vessels only", "",
+    L = ["# Brain vessel cardiac dilation", "",
          "Raw peak-to-peak change of the fitted vessel width (% of mean width) over the cardiac cycle. No motion regression of any kind is applied.", "",
+         "## IMPORTANT: how the vessels were chosen (selection effect)", "",
+         "Vessels were chosen BECAUSE they show a clear cardiac pulse. Many candidate segments in the same images show no measurable pulsation (bad vessel choice rather than a non-pulsating image), "
+         "and those were replaced by other segments. The p-p values below are therefore effect sizes of pulsating vessels, not a random sample of all vessels in the field. "
+         "The number of candidates tried and rejected per clip is listed under 'Candidates tried and rejected'.", "",
          "## Selection rule", "",
          "1. Candidates: straight pial segments in the central surgical field, away from branch points, glare, instruments, clips and retractors; artery >= ~12 native px wide, vein >= ~25 px. "
-         "The artery/vein call is a visual call on the review image (arteries bright red/pink and narrower, veins dark blue-purple and wider; clinician corrections applied). "
-         "Segments on wide magenta bands whose type could not be called are listed as ambiguous and are never eligible (see clinician_check_*.png).",
+         "The artery/vein call is a visual call on the review image (arteries bright red/pink and narrower, veins dark blue-purple and wider; clinician corrections applied).",
          "2. All candidates of a clip are measured in the same analysis window with the unchanged width fit, beat-averaging, bootstrap and circular-shift null.",
-         "3. Raw detection rule (brain_vessel_dilation.raw_verdict): p-p > 95th percentile of the time-shifted null, lower end of the bootstrap 95% CI > null median, split-profile waveform correlation > 0.5.",
-         "4. CONFIDENT = the rule passes on the full window AND independently on each of the two time halves (own null and bootstrap each), the two half waveforms correlate r > 0.5, "
-         "the call is not ambiguous, mean width >= 12 px (artery) / >= 25 px (vein), valid fit in >= 50% of profiles, < 5% saturated profiles, edge focus score >= 0.3, AND the estimator-agreement gate below.",
-         "5. Estimator-agreement gate (fixed before looking at which vessels it removes; applied to every candidate, clip and window): the threshold-free gradient-peak p-p and the half-max p-p "
-         "(cross_checks in results.json) must each lie within a factor of 2 of the primary top-hat p-p, and the primary mean width must agree between the two time halves within 25%. "
-         "Added after the first pass, in response to two vessels (V1 Vn6, Vn3) whose estimators disagreed; the edge-focus gate (score >= 0.3) was also added after the first pass.",
-         "6. Confident vessels are ranked by image quality only (mean of six 0-1 scores: centrality in the field, edge focus, straightness of the fitted centre line, absence of glare, fit residual relative to edge contrast, fraction of valid frames); "
-         "the effect size is never used. Up to 3 arteries and 3 veins are plotted, taken in quality order, skipping any vessel whose outline (0.75 x width + 3 work px, plus 3 px gap) overlaps an already chosen one. "
-         "Fewer are shown if fewer pass; unconfident vessels are never padded in.", "",
-         "The main results use the 90 s window (halves of 45 s); the 60 s window results (halves of 30 s) are listed too. The longer window was chosen after the 60 s run gave no confident V1 vessels (a power problem: the second-half null was higher), and applied to all three clips.", ""]
-    L += ["## Summary (90 s window)", "", "| clip | window (s) | HR (bpm) | candidates measured | confident artery | confident vein | plotted |", "|---|---|---|---|---|---|---|"]
-    for r in R: L.append(f"| {r['clip']} | {r['window_s'][0]:.0f}-{r['window_s'][1]:.0f} (half split {r['half_split_s']:.0f}) | {r['pulse']['bpm']:.0f} | {r['n_measured']}/{r['n_candidates']} | {r['n_confident']['artery']} | {r['n_confident']['vein']} | {', '.join(r['shown']) or 'none'} |")
+         "3. PULSATILE = the original raw rule on the full window (p-p > 95th percentile of the time-shifted null, lower end of the bootstrap 95% CI > null median, split-profile waveform correlation > 0.5).",
+         "4. Sanity exclusions only (each stated per vessel): artery/vein call ambiguous; too narrow (artery < 12, vein < 25 native px); edges too blurred to measure (focus score = 1 - blur sigma / (0.5 width) < 0.3); "
+         "valid fit in < 50% of profiles; > 5% saturated profiles. V1 Vn6 (10% p-p) was excluded as too blurred: its raw trace shows spiky excursions that are not locked to the beat and its threshold-free width estimates disagree 10-fold.",
+         "5. Among pulsatile vessels, ranking is by image quality only (mean of six 0-1 scores: centrality, edge focus, straightness of the fitted centre line, absence of glare, fit residual relative to edge contrast, fraction of valid frames), "
+         "never by effect size. The first 3 arteries and 3 veins in that order are plotted, skipping any vessel whose outline (0.75 x width + 3 work px, plus a 3 px gap) touches an already chosen one. Fewer are shown if fewer qualify.",
+         "6. Time-half replication (rule passes in both halves of the window), estimator agreement (gradient-peak and half-max p-p within 2x of the primary) and width stability are reported as columns but are NOT selection criteria. "
+         "Several chosen vessels have a weak amplitude (p-p only slightly above the null) or fail one of these informational checks; see the tables.",
+         "7. Segments on wide magenta bands whose artery/vein type could not be called (listed under 'Ambiguous') are held out until the clinician calls them (clinician_check_*.png); they are not plotted.",
+         "8. Main results use the 90 s window (45 s halves). It was chosen after the 60 s window gave no pulsatile V1 veins that replicated in both halves; both windows are listed below.", ""]
+    L += ["## Summary (90 s window)", "", "| clip | window (s) | HR (bpm) | candidates tried | pulsatile artery | pulsatile vein | plotted |", "|---|---|---|---|---|---|---|"]
+    for r in R: L.append(f"| {r['clip']} | {r['window_s'][0]:.0f}-{r['window_s'][1]:.0f} | {r['pulse']['bpm']:.0f} | {r['n_measured']}/{r['n_candidates']} | {r['n_confident']['artery']} | {r['n_confident']['vein']} | {', '.join(r['shown']) or 'none'} |")
     if R60:
-        L += ["", "## Summary (60 s window)", "", "| clip | window (s) | HR (bpm) | candidates measured | confident artery | confident vein | plotted |", "|---|---|---|---|---|---|---|"]
-        for r in R60: L.append(f"| {r['clip']} | {r['window_s'][0]:.0f}-{r['window_s'][1]:.0f} (half split {r['half_split_s']:.0f}) | {r['pulse']['bpm']:.0f} | {r['n_measured']}/{r['n_candidates']} | {r['n_confident']['artery']} | {r['n_confident']['vein']} | {', '.join(r['shown']) or 'none'} |")
-    L += ["", "## Vessels removed by the estimator-agreement gate (would otherwise be confident)", ""]
-    for tag, RR in (("90 s", R), ("60 s", R60)):
-        for r in RR:
-            rem = [v for v in r["vessels"] if not v["confident"] and v["fail_reasons"] and all(x.startswith("estimator gate") for x in v["fail_reasons"])]
-            for v in rem: L.append(f"- {tag} {r['clip']} {v['name']} ({v['type_guess']}, p-p {v['pp_pct']:.2f}%): {v['fail_reasons'][0][len('estimator gate: '):]}")
-    L += ["", "## Ambiguous segments (never eligible; for clinician review)", ""] + [f"- {r['clip']}: {', '.join(r.get('ambiguous', [])) or 'none'}" for r in R]
-    L += ["", "## Per-vessel tables, 90 s window"]
+        L += ["", "## Summary (60 s window)", "", "| clip | window (s) | HR (bpm) | candidates tried | pulsatile artery | pulsatile vein | plotted |", "|---|---|---|---|---|---|---|"]
+        for r in R60: L.append(f"| {r['clip']} | {r['window_s'][0]:.0f}-{r['window_s'][1]:.0f} | {r['pulse']['bpm']:.0f} | {r['n_measured']}/{r['n_candidates']} | {r['n_confident']['artery']} | {r['n_confident']['vein']} | {', '.join(r['shown']) or 'none'} |")
+    L += ["", "## Plotted vessels (90 s window): p-p % with 95% CI", ""]
+    for r in R:
+        for v in sorted([v for v in r["vessels"] if v.get("shown_in_main_figure")], key=lambda v: (v["type_guess"], -v["quality"])):
+            h = v["halves"]; L.append(f"- {r['clip']} {v['name']} ({v['type_guess']}, {v['mean_w_native_px']:.0f} px): {v['pp_pct']:.2f}% [{v['pp_ci'][0]:.2f}, {v['pp_ci'][1]:.2f}]; null95 {v['null_p95']:.2f}; "
+                                      f"half 1 {h[0]['pp_pct']:.2f} (null95 {h[0]['null_p95']:.2f}), half 2 {h[1]['pp_pct']:.2f} (null95 {h[1]['null_p95']:.2f}); halves {'both pass' if v.get('info_halves_both_pass') else 'do not both pass'}; estimators {v.get('info_estimator_gate')}")
+    L += ["", "## Candidates tried and rejected", "", "90 s window:"]
+    for r in R: L += rejection_summary(r)
+    if R60:
+        L += ["", "60 s window:"]
+        for r in R60: L += rejection_summary(r)
+    L += ["", "## Ambiguous segments (held out; for clinician review)", ""] + [f"- {r['clip']}: {', '.join(r.get('ambiguous', [])) or 'none'}" for r in R]
+    L += ["", "## Per-vessel tables, 90 s window (+ = candidate added after the first pass, to replace non-pulsating ones)"]
     for r in R: L += table_section(r, "90 s")
     if R60:
         L += ["", "## Per-vessel tables, 60 s window"]
         for r in R60: L += table_section(r, "60 s")
     open(os.path.join(out, "brain_dilation_notes.md"), "w").write("\n".join(L)+"\n")
     json.dump([{k: v for k, v in r.items() if k != "_dir"} for r in R], open(os.path.join(out, "brain_dilation_results.json"), "w"), indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
-    print("\n".join(L[:50]))
+    print("\n".join(L[:40]))
+
+
+def merge_extra(main_dir, extra_dir, clip):
+    """append candidates measured later in the SAME window (same phase, same null construction) to a clip's results.json; marks them as added after the first pass."""
+    fm = os.path.join(main_dir, "clips", clip, "results.json"); fx = os.path.join(extra_dir, "clips", clip, "results.json")
+    R = json.load(open(fm)); X = json.load(open(fx)); assert abs(R["window_s"][0]-X["window_s"][0]) < 1e-6 and abs(R["window_s"][1]-X["window_s"][1]) < 1e-6, (R["window_s"], X["window_s"])
+    have = {v["name"] for v in R["vessels"]}
+    for v in X["vessels"]:
+        assert v["name"] not in have, v["name"]; v["added_after_first_pass"] = True; R["vessels"].append(v)
+    R["failed_fit"] = R.get("failed_fit", [])+X.get("failed_fit", []); R["n_candidates"] += X["n_candidates"]; R["n_measured"] += X["n_measured"]
+    R = rescore(R); json.dump(R, open(fm, "w"), indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)); print("merged", clip, len(X["vessels"]), "new; shown", R["shown"])
 
 
 def main():
@@ -377,8 +405,9 @@ def main():
     ap.add_argument("video", nargs="?"); ap.add_argument("--out", default="."); ap.add_argument("--roi"); ap.add_argument("--field"); ap.add_argument("--vessels"); ap.add_argument("--name")
     ap.add_argument("--win", type=float, default=60.0); ap.add_argument("--win-start", type=float, default=None); ap.add_argument("--max-sec", type=float, default=None)
     ap.add_argument("--workers", type=int, default=1); ap.add_argument("--keep-work", action="store_true"); ap.add_argument("--no-gifs", action="store_true"); ap.add_argument("--save-series", action="store_true")
-    ap.add_argument("--gifs-only", action="store_true"); ap.add_argument("--ambiguous", default=""); ap.add_argument("--combine", default=None); ap.add_argument("--other", default=None); ap.add_argument("--replot", default=None)
+    ap.add_argument("--gifs-only", action="store_true"); ap.add_argument("--all-frames", action="store_true", help="ignore the global frame-quality mask (vessels are tracked individually)"); ap.add_argument("--ambiguous", default=""); ap.add_argument("--merge-into", default=None); ap.add_argument("--combine", default=None); ap.add_argument("--other", default=None); ap.add_argument("--replot", default=None)
     a = ap.parse_args()
+    if a.merge_into: return merge_extra(a.merge_into, a.out, a.name)
     if a.combine: return combine(a.combine, a.other)
     if a.replot:
         for f in glob.glob(os.path.join(a.replot, "clips", "*", "results.json")):
