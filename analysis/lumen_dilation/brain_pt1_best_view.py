@@ -5,7 +5,7 @@ import json, sys, numpy as np, cv2
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 D,OUT=sys.argv[1:3]; R=json.load(open(f"{D}/Pt1_V3/results.json")); img=cv2.cvtColor(cv2.imread(f"{D}/Pt1_V3/field_native.png"),cv2.COLOR_BGR2RGB)
-VS=[("Ar5","#7f2704"),("Ar9","#d94801"),("Vn7","#4292c6"),("Vn2","#08306b")]
+VS=[("Ar5","#7f2704"),("Ar9","#d94801"),("Vn2","#08306b"),("Vn6","#4292c6")]
 cx,cy=R["crop"][:2]; bx,by=R["field_origin_native"][:2]; sc=R["work_scale"]
 plt.rcParams.update({"font.family":"sans-serif","font.size":9,"axes.linewidth":0.8})
 fig=plt.figure(figsize=(11.5,5.6)); gs=fig.add_gridspec(4,3,width_ratios=[1.5,1.15,0.9],wspace=0.32,hspace=0.45)
