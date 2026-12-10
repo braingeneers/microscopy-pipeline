@@ -7,7 +7,7 @@ from matplotlib.patches import Polygon
 D,OUT=sys.argv[1:3]; R=json.load(open(f"{D}/Pt1_V3/results.json"))
 if len(sys.argv)>3: R["vessels"]=R["vessels"]+json.load(open(f"{sys.argv[3]}/clips/Pt1_V3/results.json"))["vessels"]  # fat-artery run: same crop/origin/scale/window
 img=cv2.cvtColor(cv2.imread(f"{D}/Pt1_V3/field_native.png"),cv2.COLOR_BGR2RGB)
-VS=[("Ar2","#cb181d"),("Ar5","#7f2704"),("Ar9","#d94801"),("Fa2","#e7298a"),("Fa3","#a50f6a"),("Vn2","#08306b"),("Vn6","#4292c6")]
+VS=[("Ar2","#cb181d"),("Ar5","#7f2704"),("Ar9","#d94801"),("Fa2","#e7298a"),("Vn2","#08306b"),("Vn6","#4292c6")]
 NA=5  # first NA entries are arteries
 VS=[x for x in VS if any(v["name"]==x[0] and v["raw_detected_full"] for v in R["vessels"])]; NA=sum(x[0][:2] in ("Ar","Fa") for x in VS)  # only segments passing the raw rule are plotted
 cx,cy=R["crop"][:2]; bx,by=R["field_origin_native"][:2]; sc=R["work_scale"]
