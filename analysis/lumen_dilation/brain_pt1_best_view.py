@@ -5,11 +5,11 @@ import json, sys, numpy as np, cv2
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 D,OUT=sys.argv[1:3]; R=json.load(open(f"{D}/Pt1_V3/results.json")); img=cv2.cvtColor(cv2.imread(f"{D}/Pt1_V3/field_native.png"),cv2.COLOR_BGR2RGB)
-VS=[("Ar3","#67000d"),("Ar2","#cb181d"),("Ar5","#7f2704"),("Ar9","#d94801"),("Vn2","#08306b"),("Vn6","#4292c6")]
-NA=4  # first NA entries are arteries
+VS=[("Ar2","#cb181d"),("Ar5","#7f2704"),("Ar9","#d94801"),("Vn2","#08306b"),("Vn6","#4292c6")]
+NA=3  # first NA entries are arteries
 cx,cy=R["crop"][:2]; bx,by=R["field_origin_native"][:2]; sc=R["work_scale"]
 plt.rcParams.update({"font.family":"sans-serif","font.size":9,"axes.linewidth":0.8})
-fig=plt.figure(figsize=(11.5,8.2)); gs=fig.add_gridspec(len(VS),3,width_ratios=[1.5,1.15,0.9],wspace=0.32,hspace=0.45)
+fig=plt.figure(figsize=(11.5,7.0)); gs=fig.add_gridspec(len(VS),3,width_ratios=[1.5,1.15,0.9],wspace=0.32,hspace=0.45)
 a=fig.add_subplot(gs[:,0]); a.imshow(img); a.axis("off"); s=fig.add_subplot(gs[:,2]); x5=np.arange(0,5,1/64)
 for i,(nm,col) in enumerate(VS):
     v=[x for x in R["vessels"] if x["name"]==nm][0]
@@ -23,7 +23,7 @@ for i,(nm,col) in enumerate(VS):
     b.set_xlim(0,5); b.set_ylabel("%d  (%%)"%(i+1),color=col,fontsize=8); b.spines[["top","right"]].set_visible(False)
     if i<len(VS)-1: b.set_xticks([])
     else: b.set_xlabel("Cardiac cycles")
-    xx=(0+(i-1.5)*0.14) if i<NA else (1+(i-NA-0.5)*0.14); lo,hi=v["pp_ci"]; pp=v["pp_pct"]
+    xx=(0+(i-1)*0.14) if i<NA else (1+(i-NA-0.5)*0.14); lo,hi=v["pp_ci"]; pp=v["pp_pct"]
     s.errorbar([xx],[pp],yerr=[[pp-lo],[hi-pp]],fmt="o",color=col,capsize=3,ms=6,lw=1.3); s.text(xx,hi+0.08,str(i+1),color=col,ha="center",fontsize=8)
 s.set_xlim(-0.6,1.6); s.set_ylim(0,None); s.set_xticks([0,1]); s.set_xticklabels(["Artery","Vein"]); s.set_ylabel("Peak-to-peak dilation (% of diameter)"); s.spines[["top","right"]].set_visible(False)
 for ax,l in ((a,"a"),(fig.axes[2],"b"),(s,"c")): ax.text(0.0,1.04,l,transform=ax.transAxes,fontsize=13,fontweight="bold")
