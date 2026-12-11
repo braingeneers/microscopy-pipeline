@@ -9,7 +9,7 @@ D, OUT = sys.argv[1:3]; EXC = set(sys.argv[4].split(",")) if len(sys.argv) > 4 a
 R = json.load(open(f"{D}/clips/Pt1_V3/results.json")); M = {m["run"]: m for m in json.load(open(f"{D}/segmap.json"))}
 img = cv2.cvtColor(cv2.imread(f"{D}/clips/Pt1_V3/field_native.png"), cv2.COLOR_BGR2RGB)
 V = [v for v in R["vessels"] if v["raw_detected_full"] and M[v["name"]]["user"] not in EXC]
-V.sort(key=lambda v: (v["type_guess"] != "artery", int(M[v["name"]]["user"][1:])))
+V.sort(key=lambda v: (v["type_guess"] != "artery", int("".join(ch for ch in M[v["name"]]["user"][1:].split("p")[0].split("m")[0] if ch.isdigit()))))
 cx, cy = R["crop"][:2]; bx, by = R["field_origin_native"][:2]; sc = R["work_scale"]
 AC = ["#cb181d", "#7f2704", "#d94801", "#e7298a", "#fd8d3c", "#a50f15", "#9e0142", "#ef6548", "#b30000", "#fc4e2a", "#800026"]; VC = ["#08306b", "#4292c6", "#6a51a3", "#2171b5", "#084594", "#807dba", "#41b6c4"]
 na = nv = 0; cols = []
